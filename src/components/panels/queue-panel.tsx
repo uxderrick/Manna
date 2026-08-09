@@ -20,16 +20,19 @@ import { useQueueStore, useBroadcastStore, useBibleStore, useSongStore } from "@
 import { queueVerseToRenderData, toVerseRenderData } from "@/hooks/use-broadcast"
 import { bibleActions } from "@/hooks/use-bible"
 import { songStanzaToRenderData } from "@/lib/song-to-render"
-import type { QueueItem, Verse } from "@/types"
+import { queueItemTranslation } from "@/lib/queue-translation"
+import type { QueueItem, Translation, Verse } from "@/types"
 
 function QueueItemCard({
   item,
   index,
   isActive,
+  translationLabel,
 }: {
   item: QueueItem
   index: number
   isActive: boolean
+  translationLabel: string | null
 }) {
   const handlePresent = () => {
     useQueueStore.getState().setActive(index)
@@ -112,9 +115,19 @@ function QueueItemCard({
           )}
         </span>
         <div className="min-w-0 flex-1">
-          <span className={cn("text-[11px] font-semibold", isActive ? "text-primary-foreground" : "text-foreground")}>
-            {item.kind === "image" ? (item.label || "Image") : item.reference}
-          </span>
+          <div className="flex items-baseline gap-1.5">
+            <span className={cn("text-[11px] font-semibold", isActive ? "text-primary-foreground" : "text-foreground")}>
+              {item.kind === "image" ? (item.label || "Image") : item.reference}
+            </span>
+            {translationLabel && (
+              <span className={cn(
+                "text-[9px] font-medium",
+                isActive ? "text-primary-foreground/60" : "text-muted-foreground",
+              )}>
+                {translationLabel}
+              </span>
+            )}
+          </div>
           {item.kind === "verse" ? (
             <p className={cn(
               "line-clamp-1 font-serif text-[10px] leading-snug",
@@ -262,12 +275,14 @@ function QueueGroup({
   onToggle,
   activeIndex,
   isNewest,
+  translations,
 }: {
   block: Extract<QueueBlock, { kind: "group" }>
   collapsed: boolean
   onToggle: () => void
   activeIndex: number
   isNewest: boolean
+  translations: Translation[]
 }) {
   const songTitle = useSongStore((s) =>
     block.groupKind === "song"
@@ -281,6 +296,7 @@ function QueueGroup({
     block.groupKind === "song"
       ? songTitle ?? `Song ${block.songId}`
       : stripChunkSuffix(block.items[0].item.reference)
+  const translationLabel = queueItemTranslation(block.items[0].item, translations)
   const Icon = block.groupKind === "song" ? MusicIcon : BookOpenIcon
 
   return (
@@ -301,6 +317,11 @@ function QueueGroup({
         />
         <Icon className="size-3 shrink-0 text-muted-foreground" />
         <span className="truncate font-medium">{label}</span>
+        {translationLabel && (
+          <span className="shrink-0 text-[9px] font-medium text-muted-foreground">
+            {translationLabel}
+          </span>
+        )}
         <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
           {activeChild ? `${playedCount}/${block.items.length}` : `${block.items.length} slides`}
         </span>
@@ -316,6 +337,7 @@ function QueueGroup({
               item={item}
               index={index}
               isActive={index === activeIndex}
+              translationLabel={translationLabel}
             />
           ))}
         </div>
@@ -333,6 +355,7 @@ export function QueuePanel() {
   const items = useQueueStore((s) => s.items)
   const activeIndex = useQueueStore((s) => s.activeIndex)
   const activeTranslationId = useBibleStore((s) => s.activeTranslationId)
+  const translations = useBibleStore((s) => s.translations)
   const [searchQuery, setSearchQuery] = useState("")
   const [searchResults, setSearchResults] = useState<Verse[]>([])
   const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(() => new Set())
@@ -502,6 +525,7 @@ export function QueuePanel() {
                   item={block.item}
                   index={block.index}
                   isActive={block.index === activeIndex}
+                  translationLabel={queueItemTranslation(block.item, translations)}
                 />
               )
             }
@@ -514,6 +538,7 @@ export function QueuePanel() {
                 onToggle={() => toggleCollapsed(key)}
                 activeIndex={activeIndex}
                 isNewest={key === allGroupKeys[allGroupKeys.length - 1]}
+                translations={translations}
               />
             )
           })}
