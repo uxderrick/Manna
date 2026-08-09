@@ -21,9 +21,7 @@ function queueVerseInput(verse: Verse, confidence = 1): Extract<QueueItem, { kin
 }
 
 function sameVerse(a: Verse, b: Verse): boolean {
-  if (a.id !== 0 && b.id !== 0) return a.id === b.id
   return (
-    a.translation_id === b.translation_id &&
     a.book_number === b.book_number &&
     a.chapter === b.chapter &&
     a.verse === b.verse
