@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useQueueStore } from "./queue-store"
+import { useSessionStore } from "./session-store"
 import { useSettingsStore } from "./settings-store"
 import type { QueueItem, Verse } from "@/types"
 
@@ -63,5 +64,37 @@ describe("queue-store long verse splitting", () => {
     useQueueStore.getState().addItem(queueVerse())
 
     expect(useQueueStore.getState().items).toEqual([queueVerse()])
+  })
+})
+
+describe("queue-store state replacement", () => {
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+    })
+    useQueueStore.setState({ items: [], activeIndex: null })
+    useSessionStore.setState({
+      activeSession: { id: 42 } as NonNullable<
+        ReturnType<typeof useSessionStore.getState>["activeSession"]
+      >,
+    })
+    vi.mocked(localStorage.setItem).mockClear()
+  })
+
+  it("persists replacement items with their active index as one coherent state", () => {
+    const items = [queueVerse({ id: "replacement" })]
+
+    useQueueStore.getState().replaceQueueState({ items, activeIndex: 0 })
+
+    expect(useQueueStore.getState()).toMatchObject({ items, activeIndex: 0 })
+    expect(localStorage.setItem).toHaveBeenCalledOnce()
+    expect(JSON.parse(vi.mocked(localStorage.setItem).mock.calls[0][1])).toEqual({
+      sessionId: 42,
+      items,
+      activeIndex: 0,
+    })
   })
 })

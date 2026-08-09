@@ -26,6 +26,7 @@ interface QueueState {
   removeItem: (id: string) => void
   reorderItems: (fromIndex: number, toIndex: number) => void
   setActive: (index: number | null) => void
+  replaceQueueState: (next: Pick<QueueState, "items" | "activeIndex">) => void
   clearQueue: () => void
 
   enqueueSong: (songId: string) => void
@@ -96,6 +97,7 @@ export const useQueueStore = create<QueueState>((set, get) => ({
       return { items }
     }),
   setActive: (activeIndex) => set({ activeIndex }),
+  replaceQueueState: (next) => set(next),
   clearQueue: () => set({ items: [], activeIndex: null }),
 
   enqueueSong: (songId) => {
