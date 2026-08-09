@@ -6,6 +6,7 @@ import { useSongStore } from "./song-store"
 import { useSessionStore } from "./session-store"
 import { useSettingsStore } from "@/stores/settings-store"
 import { splitVerseIntoChunks, wordCount } from "@/lib/verse-splitter"
+import { useBibleStore } from "./bible-store"
 
 // localStorage key for the in-flight queue. Tagged with the active session id
 // so a reload mid-service restores that session's queue, while a fresh session
@@ -34,8 +35,18 @@ interface QueueState {
   jumpLiveSong: (songId: string) => void
   jumpToSongNumber: (num: number) => void
   presentSongLive: (songId: string) => void
-  enqueueImage: (input: { url: string; label: string; thumbnailUrl?: string; provider: "pexels" | "unsplash" | "local" }) => void
-  presentImageLive: (input: { url: string; label: string; thumbnailUrl?: string; provider: "pexels" | "unsplash" | "local" }) => void
+  enqueueImage: (input: {
+    url: string
+    label: string
+    thumbnailUrl?: string
+    provider: "pexels" | "unsplash" | "local"
+  }) => void
+  presentImageLive: (input: {
+    url: string
+    label: string
+    thumbnailUrl?: string
+    provider: "pexels" | "unsplash" | "local"
+  }) => void
 }
 
 function stanzaIndexById(song: Song, stanzaId: string): number {
@@ -202,10 +213,11 @@ export const useQueueStore = create<QueueState>((set, get) => ({
     const firstItem = get().items[startLen]
     if (!firstItem || firstItem.kind !== "song-stanza") return
     void (async () => {
-      const [{ useBroadcastStore }, { songStanzaToRenderData }] = await Promise.all([
-        import("./broadcast-store"),
-        import("@/lib/song-to-render"),
-      ])
+      const [{ useBroadcastStore }, { songStanzaToRenderData }] =
+        await Promise.all([
+          import("./broadcast-store"),
+          import("@/lib/song-to-render"),
+        ])
       const song = useSongStore.getState().getSong(firstItem.songId)
       const render = songStanzaToRenderData(firstItem, song)
       if (render) {
@@ -232,8 +244,18 @@ export function hydrateQueue(sessionId: number): void {
       if (data.sessionId === sessionId && Array.isArray(data.items)) {
         useQueueStore.setState({
           items: data.items,
-          activeIndex: typeof data.activeIndex === "number" ? data.activeIndex : null,
+          activeIndex:
+            typeof data.activeIndex === "number" ? data.activeIndex : null,
         })
+        const activeItem = data.items[data.activeIndex ?? -1]
+        if (activeItem?.kind === "verse") {
+          useBibleStore.getState().selectVerse(activeItem.verse)
+          useBibleStore.getState().setPendingNavigation({
+            bookNumber: activeItem.verse.book_number,
+            chapter: activeItem.verse.chapter,
+            verse: activeItem.verse.verse,
+          })
+        }
         restored = true
       }
     }
@@ -290,7 +312,7 @@ useSongStore.subscribe((state, prevState) => {
   const liveIds = new Set(state.songs.map((s) => s.id))
   const q = useQueueStore.getState()
   const filtered = q.items.filter(
-    (i) => i.kind !== "song-stanza" || liveIds.has(i.songId),
+    (i) => i.kind !== "song-stanza" || liveIds.has(i.songId)
   )
   if (filtered.length === q.items.length) return
 

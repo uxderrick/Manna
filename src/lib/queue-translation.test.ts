@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { queueItemTranslation } from "./queue-translation"
+import { queueItemTranslation, verseTranslation } from "./queue-translation"
 import type { QueueItem, Translation, Verse } from "@/types"
 
 const translations: Translation[] = [
@@ -47,6 +47,10 @@ function verseItem(translationId: number): QueueItem {
 describe("queueItemTranslation", () => {
   it("resolves a scripture label from the queued verse translation", () => {
     expect(queueItemTranslation(verseItem(2), translations)).toBe("NIV")
+  })
+
+  it("uses the verse payload translation instead of the globally active translation", () => {
+    expect(verseTranslation(verseItem(1).verse, translations)).toBe("KJV")
   })
 
   it("returns null when the queued verse translation is not loaded", () => {

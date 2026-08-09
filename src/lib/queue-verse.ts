@@ -2,13 +2,12 @@ import { queueVerseToRenderData } from "@/hooks/use-broadcast"
 import { bibleActions } from "@/hooks/use-bible"
 import { useBibleStore, useBroadcastStore, useQueueStore } from "@/stores"
 import type { QueueItem, Verse } from "@/types"
+import { verseTranslation } from "./queue-translation"
 
-function activeTranslationAbbreviation(): string {
-  return useBibleStore.getState().translations
-    .find((t) => t.id === useBibleStore.getState().activeTranslationId)?.abbreviation ?? "KJV"
-}
-
-function queueVerseInput(verse: Verse, confidence = 1): Extract<QueueItem, { kind: "verse" }> {
+function queueVerseInput(
+  verse: Verse,
+  confidence = 1
+): Extract<QueueItem, { kind: "verse" }> {
   return {
     kind: "verse",
     id: crypto.randomUUID(),
@@ -29,12 +28,17 @@ function sameVerse(a: Verse, b: Verse): boolean {
 }
 
 function findFirstQueuedVerseIndex(verse: Verse): number {
-  return useQueueStore.getState().items.findIndex(
-    (item) => item.kind === "verse" && sameVerse(item.verse, verse),
-  )
+  return useQueueStore
+    .getState()
+    .items.findIndex(
+      (item) => item.kind === "verse" && sameVerse(item.verse, verse)
+    )
 }
 
-export function addOrFindQueuedVerse(verse: Verse, confidence = 1): {
+export function addOrFindQueuedVerse(
+  verse: Verse,
+  confidence = 1
+): {
   item: QueueItem | undefined
   index: number
 } {
@@ -54,9 +58,14 @@ export function previewQueuedVerse(verse: Verse, confidence = 1): void {
   if (!item || item.kind !== "verse") return
 
   useQueueStore.getState().setActive(index)
-  useBroadcastStore.getState().setPreviewVerse(
-    queueVerseToRenderData(item, activeTranslationAbbreviation()),
-  )
+  useBroadcastStore
+    .getState()
+    .setPreviewVerse(
+      queueVerseToRenderData(
+        item,
+        verseTranslation(item.verse, useBibleStore.getState().translations)
+      )
+    )
 }
 
 export function presentQueuedVerseLive(verse: Verse, confidence = 1): void {

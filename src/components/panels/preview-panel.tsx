@@ -2,19 +2,19 @@ import { PanelHeader } from "@/components/ui/panel-header"
 import { CanvasVerse } from "@/components/ui/canvas-verse"
 import { useBibleStore, useBroadcastStore } from "@/stores"
 import { toVerseRenderData } from "@/hooks/use-broadcast"
+import { verseTranslation } from "@/lib/queue-translation"
 
 export function PreviewPanel() {
   const selectedVerse = useBibleStore((s) => s.selectedVerse)
   const translations = useBibleStore((s) => s.translations)
-  const activeTranslationId = useBibleStore((s) => s.activeTranslationId)
 
   const themes = useBroadcastStore((s) => s.themes)
   const activeThemeId = useBroadcastStore((s) => s.activeThemeId)
 
   const activeTheme = themes.find((t) => t.id === activeThemeId) ?? themes[0]
-  const translation =
-    translations.find((t) => t.id === activeTranslationId)?.abbreviation ??
-    "KJV"
+  const translation = selectedVerse
+    ? verseTranslation(selectedVerse, translations)
+    : "Unknown"
 
   const verseData = selectedVerse
     ? toVerseRenderData(selectedVerse, translation)

@@ -7,11 +7,14 @@ import { useQueueStore } from "@/stores/queue-store"
 import { useSettingsStore } from "@/stores/settings-store"
 import { switchTranslation } from "./switch-translation"
 
+const toastError = vi.hoisted(() => vi.fn())
+
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))
 vi.mock("@tauri-apps/api/event", () => ({
   emit: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock("@tauri-apps/plugin-store", () => ({ load: vi.fn() }))
+vi.mock("sonner", () => ({ toast: { error: toastError } }))
 
 const mockedInvoke = vi.mocked(invoke)
 const kjv: Verse = {
@@ -35,6 +38,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   mockedInvoke.mockReset()
+  toastError.mockReset()
   useBibleStore.setState({
     activeTranslationId: 1,
     translations: [
@@ -256,4 +260,20 @@ it("does not commit stale book metadata after a rapid switch", async () => {
   expect(useBibleStore.getState().books).toMatchObject([
     { translation_id: 3, name: "John" },
   ])
+})
+
+it("reports current translation failures once while retaining failed scripture", async () => {
+  mockedInvoke.mockImplementation(async (command) => {
+    if (command === "get_verse") return null
+    return undefined
+  })
+
+  await switchTranslation(3)
+
+  expect(useQueueStore.getState().items[0]).toMatchObject({ verse: kjv })
+  expect(useBibleStore.getState().selectedVerse).toBe(kjv)
+  expect(toastError).toHaveBeenCalledOnce()
+  expect(toastError).toHaveBeenCalledWith(
+    "Some scripture could not be translated. Original text was retained."
+  )
 })

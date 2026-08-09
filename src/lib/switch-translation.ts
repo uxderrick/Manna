@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core"
+import { toast } from "sonner"
 import type { Verse } from "@/types"
 import { useBibleStore } from "@/stores/bible-store"
 import { retranslateBroadcastVerses } from "@/hooks/use-broadcast"
@@ -15,7 +16,8 @@ let pending: TranslationRequest | null = null
 
 async function retranslateSelectedVerse(
   translationId: number,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  onFailure: () => void
 ): Promise<void> {
   const selected = useBibleStore.getState().selectedVerse
   if (
@@ -33,12 +35,16 @@ async function retranslateSelectedVerse(
       chapter: selected.chapter,
       verse: selected.verse,
     })
-    if (!translated || !isCurrent()) return
+    if (!translated) {
+      if (isCurrent()) onFailure()
+      return
+    }
+    if (!isCurrent()) return
     if (useBibleStore.getState().selectedVerse === selected) {
       useBibleStore.getState().selectVerse(translated)
     }
   } catch {
-    // A missing selected verse must not prevent the queue or broadcast surfaces updating.
+    if (isCurrent()) onFailure()
   }
 }
 
@@ -60,10 +66,24 @@ function ensureWorker(): Promise<void> {
             .getState()
             .translations.find((translation) => translation.id === request.id)
             ?.abbreviation ?? ""
+        let failureReported = false
+        const reportFailure = () => {
+          if (!isCurrent() || failureReported) return
+          failureReported = true
+          toast.error(
+            "Some scripture could not be translated. Original text was retained."
+          )
+        }
         await Promise.allSettled([
-          retranslateQueuedScriptures(request.id, { isCurrent }),
-          retranslateBroadcastVerses(request.id, abbreviation, { isCurrent }),
-          retranslateSelectedVerse(request.id, isCurrent),
+          retranslateQueuedScriptures(request.id, {
+            isCurrent,
+            onFailure: reportFailure,
+          }),
+          retranslateBroadcastVerses(request.id, abbreviation, {
+            isCurrent,
+            onFailure: reportFailure,
+          }),
+          retranslateSelectedVerse(request.id, isCurrent, reportFailure),
         ])
       } catch (error) {
         console.error("[switch-translation]", error)

@@ -78,6 +78,7 @@ describe("deriveLiveVerse", () => {
 
 describe("retranslateBroadcastVerses", () => {
   it("commits a successful preview when the sibling live fetch rejects", async () => {
+    const onFailure = vi.fn()
     mockedInvoke.mockImplementation(async (_command, args) => {
       const input = args as { verse: number }
       if (input.verse === 1) throw new Error("live unavailable")
@@ -89,7 +90,9 @@ describe("retranslateBroadcastVerses", () => {
       }
     })
 
-    await expect(retranslateBroadcastVerses(2, "NIV")).resolves.toBeUndefined()
+    await expect(
+      retranslateBroadcastVerses(2, "NIV", { onFailure })
+    ).resolves.toBeUndefined()
 
     expect(useBroadcastStore.getState().liveVerse).toMatchObject({
       segments: [{ text: "Old live" }],
@@ -98,5 +101,6 @@ describe("retranslateBroadcastVerses", () => {
       reference: "Genesis 1:2 (NIV)",
       segments: [{ text: "Translated preview" }],
     })
+    expect(onFailure).toHaveBeenCalledOnce()
   })
 })

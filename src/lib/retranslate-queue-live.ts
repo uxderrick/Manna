@@ -9,6 +9,7 @@ import {
 
 interface RetranslateQueuedScripturesOptions {
   isCurrent?: () => boolean
+  onFailure?: () => void
 }
 
 interface QueueSnapshot {
@@ -36,7 +37,7 @@ function queueStillMatches(snapshot: QueueSnapshot): boolean {
 async function fetchTranslations(
   items: QueueItem[],
   translationId: number
-): Promise<Record<string, Verse>> {
+): Promise<{ translatedVerses: Record<string, Verse>; failed: boolean }> {
   const locations = new Map<string, Verse>()
   for (const item of items) {
     if (item.kind === "verse") {
@@ -60,22 +61,29 @@ async function fetchTranslations(
     })
   )
 
-  return Object.fromEntries(
-    entries.filter((entry): entry is readonly [string, Verse] => entry !== null)
-  )
+  return {
+    translatedVerses: Object.fromEntries(
+      entries.filter(
+        (entry): entry is readonly [string, Verse] => entry !== null
+      )
+    ),
+    failed: entries.some((entry) => entry === null),
+  }
 }
 
 export async function retranslateQueuedScriptures(
   translationId: number,
   options: RetranslateQueuedScripturesOptions = {}
 ): Promise<void> {
+  let lastTranslatedVerses: Record<string, Verse> = {}
+  let lastFetchFailed = false
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const snapshot = snapshotQueue()
     const settings = useSettingsStore.getState()
-    const translatedVerses = await fetchTranslations(
-      snapshot.items,
-      translationId
-    )
+    const fetchResult = await fetchTranslations(snapshot.items, translationId)
+    const { translatedVerses } = fetchResult
+    lastTranslatedVerses = translatedVerses
+    lastFetchFailed = fetchResult.failed
 
     if (options.isCurrent?.() === false) return
     if (!queueStillMatches(snapshot)) continue
@@ -89,6 +97,21 @@ export async function retranslateQueuedScriptures(
         splitWordThreshold: settings.splitWordThreshold,
       })
     )
+    if (lastFetchFailed) options.onFailure?.()
     return
   }
+
+  if (options.isCurrent?.() === false) return
+  const latest = snapshotQueue()
+  const settings = useSettingsStore.getState()
+  useQueueStore.getState().replaceQueueState(
+    retranslateQueueItems({
+      ...latest,
+      translationId,
+      translatedVerses: lastTranslatedVerses,
+      autoSplitLongVerses: settings.autoSplitLongVerses,
+      splitWordThreshold: settings.splitWordThreshold,
+    })
+  )
+  if (lastFetchFailed) options.onFailure?.()
 }

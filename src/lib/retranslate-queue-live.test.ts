@@ -196,7 +196,7 @@ describe("retranslateQueuedScriptures", () => {
     ).toBe(true)
   })
 
-  it("abandons commit after a second conflict and preserves cursor-only edits", async () => {
+  it("merges fetched translations after a second conflict without overwriting operator edits", async () => {
     const firstFetch = deferred<Verse | null>()
     const retryFetch = deferred<Verse | null>()
     useQueueStore.setState({
@@ -211,12 +211,22 @@ describe("retranslateQueuedScriptures", () => {
     useQueueStore.getState().setActive(1)
     firstFetch.resolve(translated(john))
     await vi.waitFor(() => expect(mockedInvoke).toHaveBeenCalledTimes(2))
-    useQueueStore.getState().setActive(0)
+    const operatorImage = { ...image, id: "operator-image" }
+    useQueueStore.getState().addItem(operatorImage)
+    useQueueStore.getState().reorderItems(2, 0)
+    useQueueStore.getState().setActive(1)
     retryFetch.resolve(translated(john))
     await work
 
-    expect(useQueueStore.getState().items[0]).toMatchObject({ verse: john })
-    expect(useQueueStore.getState().activeIndex).toBe(0)
+    expect(useQueueStore.getState().items.map((item) => item.id)).toEqual([
+      "operator-image",
+      "john",
+      "song",
+    ])
+    expect(useQueueStore.getState().items[1]).toMatchObject({
+      verse: translated(john),
+    })
+    expect(useQueueStore.getState().activeIndex).toBe(1)
   })
 
   it("does not commit when its generation is stale", async () => {

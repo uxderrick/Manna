@@ -57,7 +57,7 @@ const parseRef = (ref: string) => {
 export async function retranslateBroadcastVerses(
   translationId: number,
   abbreviation: string,
-  options: { isCurrent?: () => boolean } = {}
+  options: { isCurrent?: () => boolean; onFailure?: () => void } = {}
 ) {
   let books = useBibleStore.getState().books
   if (books.length === 0) {
@@ -123,6 +123,12 @@ export async function retranslateBroadcastVerses(
   const nextPreview =
     previewResult.status === "fulfilled" ? previewResult.value : null
   if (options.isCurrent?.() === false) return
+  if (
+    (broadcast.liveVerse && !nextLive) ||
+    (broadcast.previewVerse && !nextPreview)
+  ) {
+    options.onFailure?.()
+  }
   const current = useBroadcastStore.getState()
   if (nextLive && current.liveVerse === broadcast.liveVerse) {
     useBroadcastStore.getState().setLiveVerse(nextLive)

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { useQueueStore } from "./queue-store"
+import { hydrateQueue, useQueueStore } from "./queue-store"
+import { useBibleStore } from "./bible-store"
 import { useSessionStore } from "./session-store"
 import { useSettingsStore } from "./settings-store"
 import type { QueueItem, Verse } from "@/types"
@@ -45,10 +46,12 @@ describe("queue-store long verse splitting", () => {
 
     const items = useQueueStore.getState().items
     expect(items.length).toBeGreaterThan(1)
-    expect(items.every((item) => item.kind === "verse" && item.chunk)).toBe(true)
+    expect(items.every((item) => item.kind === "verse" && item.chunk)).toBe(
+      true
+    )
 
     const groupIds = new Set(
-      items.map((item) => item.kind === "verse" ? item.chunk?.groupId : null),
+      items.map((item) => (item.kind === "verse" ? item.chunk?.groupId : null))
     )
     expect(groupIds.size).toBe(1)
     expect(items.map((item) => item.reference)).toEqual([
@@ -91,10 +94,66 @@ describe("queue-store state replacement", () => {
 
     expect(useQueueStore.getState()).toMatchObject({ items, activeIndex: 0 })
     expect(localStorage.setItem).toHaveBeenCalledOnce()
-    expect(JSON.parse(vi.mocked(localStorage.setItem).mock.calls[0][1])).toEqual({
+    expect(
+      JSON.parse(vi.mocked(localStorage.setItem).mock.calls[0][1])
+    ).toEqual({
       sessionId: 42,
       items,
       activeIndex: 0,
     })
+  })
+})
+
+describe("queue hydration presenter restoration", () => {
+  beforeEach(() => {
+    useQueueStore.setState({ items: [], activeIndex: null })
+    useBibleStore.setState({ selectedVerse: null, pendingNavigation: null })
+  })
+
+  it("restores the active split scripture into Bible selection and navigation", () => {
+    const chunk = queueVerse({
+      id: "restored",
+      chunk: { groupId: "g", index: 2, total: 3, text: "part two" },
+    })
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() =>
+        JSON.stringify({ sessionId: 7, items: [chunk], activeIndex: 0 })
+      ),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+    })
+
+    hydrateQueue(7)
+
+    expect(useBibleStore.getState().selectedVerse).toEqual(longVerse)
+    expect(useBibleStore.getState().pendingNavigation).toEqual({
+      bookNumber: 43,
+      chapter: 3,
+      verse: 16,
+    })
+  })
+
+  it("does not treat a restored active image as scripture", () => {
+    const activeImage: QueueItem = {
+      kind: "image",
+      id: "image",
+      source: "manual",
+      added_at: 1,
+      url: "image.jpg",
+      label: "Image",
+      provider: "local",
+    }
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() =>
+        JSON.stringify({ sessionId: 8, items: [activeImage], activeIndex: 0 })
+      ),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+    })
+
+    hydrateQueue(8)
+
+    expect(useBibleStore.getState().selectedVerse).toBeNull()
+    expect(useBibleStore.getState().pendingNavigation).toBeNull()
   })
 })
