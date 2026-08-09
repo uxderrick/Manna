@@ -13,15 +13,6 @@ let generation = 0
 let worker: Promise<void> | null = null
 let pending: TranslationRequest | null = null
 
-function sameLocation(left: Verse | null, right: Verse): boolean {
-  return (
-    !!left &&
-    left.book_number === right.book_number &&
-    left.chapter === right.chapter &&
-    left.verse === right.verse
-  )
-}
-
 async function retranslateSelectedVerse(
   translationId: number,
   isCurrent: () => boolean
@@ -43,7 +34,7 @@ async function retranslateSelectedVerse(
       verse: selected.verse,
     })
     if (!translated || !isCurrent()) return
-    if (sameLocation(useBibleStore.getState().selectedVerse, selected)) {
+    if (useBibleStore.getState().selectedVerse === selected) {
       useBibleStore.getState().selectVerse(translated)
     }
   } catch {

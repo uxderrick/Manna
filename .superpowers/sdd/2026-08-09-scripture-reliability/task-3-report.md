@@ -74,3 +74,28 @@ Task implementation commit containing this report; exact hash is returned to the
 
 - Full repository lint is not currently a usable clean gate because unrelated baseline files contain 62 errors and 8 warnings. Changed-file lint is clean.
 - Queue same-ID in-place mutation cannot be observed by Zustand or any snapshot scheme; supported store actions replace arrays/items and are covered by the guard.
+
+## Fix round 1/5
+
+Addressed every finding in `task-3-review.md`:
+
+- A deferred empty-books rapid-switch test now proves obsolete NIV metadata never enters the Bible store and the current ESV books are committed.
+- `list_books` checks the shared generation guard before `setBooks`; stale broadcast work exits without using or publishing obsolete metadata.
+- A deferred same-location reselection test now proves an operator replacement wins. Selected-verse commit validation uses exact snapshot object identity.
+- Live and preview fetches use `Promise.allSettled`, so one rejected sibling no longer discards the other successful translation.
+- Added a direct test proving a rejected live fetch leaves live unchanged while a successful preview fetch commits.
+
+RED evidence:
+
+- `pnpm test --run src/lib/switch-translation.test.ts src/hooks/use-broadcast.test.ts`
+- Result before the fix: 3 failures covering stale NIV book metadata, same-location selected-verse overwrite, and rejected-live/successful-preview all-or-nothing behavior.
+
+GREEN evidence:
+
+- Focused: `pnpm test --run src/lib/switch-translation.test.ts src/hooks/use-broadcast.test.ts src/lib/retranslate-queue-live.test.ts` — 3 files, 12 tests passed.
+- Full: `pnpm test --run` — 24 files, 132 tests passed.
+- `pnpm typecheck` — passed.
+- ESLint over the four fix-round changed source/test files — passed.
+- `git diff --check` — passed.
+
+Fix-round commit: the commit containing this report section; exact hash returned to the orchestration agent after creation.

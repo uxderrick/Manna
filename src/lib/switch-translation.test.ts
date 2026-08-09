@@ -168,3 +168,92 @@ it("preserves operator preview and live changes made while translation is fetchi
   expect(useBroadcastStore.getState().previewVerse).toBe(operatorPreview)
   expect(useBroadcastStore.getState().liveVerse).toBeNull()
 })
+
+it("preserves a same-location selected verse replacement made while translation is fetching", async () => {
+  const request = deferred<Verse | null>()
+  mockedInvoke.mockImplementation(async (command) =>
+    command === "get_verse" ? request.promise : undefined
+  )
+
+  const work = switchTranslation(3)
+  await vi.waitFor(() =>
+    expect(
+      mockedInvoke.mock.calls.some(([command]) => command === "get_verse")
+    ).toBe(true)
+  )
+  const operatorSelection = { ...kjv, id: 77, text: "Operator selection" }
+  useBibleStore.getState().selectVerse(operatorSelection)
+  request.resolve({ ...kjv, id: 3, translation_id: 3, text: "ESV text" })
+  await work
+
+  expect(useBibleStore.getState().selectedVerse).toBe(operatorSelection)
+})
+
+it("does not commit stale book metadata after a rapid switch", async () => {
+  const nivBooks = deferred<
+    Array<{
+      translation_id: number
+      book_number: number
+      name: string
+      abbreviation: string
+      testament: string
+    }>
+  >()
+  const committedBookTranslations: number[][] = []
+  useBibleStore.setState({ books: [] })
+  const unsubscribe = useBibleStore.subscribe((state, previous) => {
+    if (state.books !== previous.books) {
+      committedBookTranslations.push(
+        state.books.map((book) => book.translation_id)
+      )
+    }
+  })
+  mockedInvoke.mockImplementation(async (command, args) => {
+    const translationId = (args as { translationId?: number })?.translationId
+    if (command === "set_active_translation") return undefined
+    if (command === "list_books") {
+      if (translationId === 2) return nivBooks.promise
+      return [
+        {
+          translation_id: 3,
+          book_number: 43,
+          name: "John",
+          abbreviation: "Jn",
+          testament: "NT",
+        },
+      ]
+    }
+    if (command === "get_verse") {
+      return { ...kjv, id: translationId, translation_id: translationId ?? 0 }
+    }
+    return undefined
+  })
+
+  const nivWork = switchTranslation(2)
+  await vi.waitFor(() =>
+    expect(
+      mockedInvoke.mock.calls.some(
+        ([command, args]) =>
+          command === "list_books" &&
+          (args as { translationId: number }).translationId === 2
+      )
+    ).toBe(true)
+  )
+  const esvWork = switchTranslation(3)
+  nivBooks.resolve([
+    {
+      translation_id: 2,
+      book_number: 43,
+      name: "NIV John",
+      abbreviation: "NIV-Jn",
+      testament: "NT",
+    },
+  ])
+  await Promise.all([nivWork, esvWork])
+  unsubscribe()
+
+  expect(committedBookTranslations).not.toContainEqual([2])
+  expect(useBibleStore.getState().books).toMatchObject([
+    { translation_id: 3, name: "John" },
+  ])
+})

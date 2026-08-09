@@ -63,6 +63,7 @@ export async function retranslateBroadcastVerses(
   if (books.length === 0) {
     try {
       books = await invoke<Book[]>("list_books", { translationId })
+      if (options.isCurrent?.() === false) return
       useBibleStore.getState().setBooks(books)
     } catch (err) {
       console.warn("[retranslate] failed to load books:", err)
@@ -114,10 +115,13 @@ export async function retranslateBroadcastVerses(
     return toVerseRenderData(v, abbreviation)
   }
 
-  const [nextLive, nextPreview] = await Promise.all([
+  const [liveResult, previewResult] = await Promise.allSettled([
     refetch(broadcast.liveVerse),
     refetch(broadcast.previewVerse),
   ])
+  const nextLive = liveResult.status === "fulfilled" ? liveResult.value : null
+  const nextPreview =
+    previewResult.status === "fulfilled" ? previewResult.value : null
   if (options.isCurrent?.() === false) return
   const current = useBroadcastStore.getState()
   if (nextLive && current.liveVerse === broadcast.liveVerse) {

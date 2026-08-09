@@ -1,6 +1,17 @@
-import { describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { invoke } from "@tauri-apps/api/core"
 import type { Verse } from "@/types"
-import { deriveLiveVerse } from "./use-broadcast"
+import { useBibleStore } from "@/stores/bible-store"
+import { useBroadcastStore } from "@/stores/broadcast-store"
+import { deriveLiveVerse, retranslateBroadcastVerses } from "./use-broadcast"
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))
+vi.mock("@tauri-apps/api/event", () => ({
+  emit: vi.fn().mockResolvedValue(undefined),
+}))
+vi.mock("@tauri-apps/plugin-store", () => ({ load: vi.fn() }))
+
+const mockedInvoke = vi.mocked(invoke)
 
 const sampleVerse: Verse = {
   id: 1,
@@ -12,6 +23,32 @@ const sampleVerse: Verse = {
   verse: 2,
   text: "The earth was without form and void.",
 }
+
+beforeEach(() => {
+  mockedInvoke.mockReset()
+  useBibleStore.setState({
+    books: [
+      {
+        translation_id: 1,
+        book_number: 1,
+        name: "Genesis",
+        abbreviation: "Gen",
+        testament: "OT",
+      },
+    ],
+  })
+  useBroadcastStore.setState({
+    liveVerse: {
+      reference: "Genesis 1:1 (KJV)",
+      segments: [{ text: "Old live", verseNumber: 1 }],
+    },
+    previewVerse: {
+      reference: "Genesis 1:2 (KJV)",
+      segments: [{ text: "Old preview", verseNumber: 2 }],
+    },
+    history: [],
+  })
+})
 
 describe("deriveLiveVerse", () => {
   it("returns null when live output is off", () => {
@@ -34,7 +71,32 @@ describe("deriveLiveVerse", () => {
     expect(result).toEqual(
       expect.objectContaining({
         reference: "Genesis 1:2 (NKJV)",
-      }),
+      })
     )
+  })
+})
+
+describe("retranslateBroadcastVerses", () => {
+  it("commits a successful preview when the sibling live fetch rejects", async () => {
+    mockedInvoke.mockImplementation(async (_command, args) => {
+      const input = args as { verse: number }
+      if (input.verse === 1) throw new Error("live unavailable")
+      return {
+        ...sampleVerse,
+        id: 22,
+        translation_id: 2,
+        text: "Translated preview",
+      }
+    })
+
+    await expect(retranslateBroadcastVerses(2, "NIV")).resolves.toBeUndefined()
+
+    expect(useBroadcastStore.getState().liveVerse).toMatchObject({
+      segments: [{ text: "Old live" }],
+    })
+    expect(useBroadcastStore.getState().previewVerse).toMatchObject({
+      reference: "Genesis 1:2 (NIV)",
+      segments: [{ text: "Translated preview" }],
+    })
   })
 })
