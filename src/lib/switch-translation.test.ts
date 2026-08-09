@@ -1,0 +1,170 @@
+import { beforeEach, expect, it, vi } from "vitest"
+import { invoke } from "@tauri-apps/api/core"
+import type { Verse } from "@/types"
+import { useBibleStore } from "@/stores/bible-store"
+import { useBroadcastStore } from "@/stores/broadcast-store"
+import { useQueueStore } from "@/stores/queue-store"
+import { useSettingsStore } from "@/stores/settings-store"
+import { switchTranslation } from "./switch-translation"
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))
+vi.mock("@tauri-apps/api/event", () => ({
+  emit: vi.fn().mockResolvedValue(undefined),
+}))
+vi.mock("@tauri-apps/plugin-store", () => ({ load: vi.fn() }))
+
+const mockedInvoke = vi.mocked(invoke)
+const kjv: Verse = {
+  id: 1,
+  translation_id: 1,
+  book_number: 43,
+  book_name: "John",
+  book_abbreviation: "Jn",
+  chapter: 3,
+  verse: 16,
+  text: "KJV text",
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
+
+beforeEach(() => {
+  mockedInvoke.mockReset()
+  useBibleStore.setState({
+    activeTranslationId: 1,
+    translations: [
+      {
+        id: 1,
+        name: "King James",
+        abbreviation: "KJV",
+        language: "English",
+        is_default: true,
+      },
+      {
+        id: 2,
+        name: "New International",
+        abbreviation: "NIV",
+        language: "English",
+        is_default: false,
+      },
+      {
+        id: 3,
+        name: "English Standard",
+        abbreviation: "ESV",
+        language: "English",
+        is_default: false,
+      },
+    ],
+    books: [
+      {
+        translation_id: 1,
+        book_number: 43,
+        name: "John",
+        abbreviation: "Jn",
+        testament: "NT",
+      },
+    ],
+    selectedVerse: kjv,
+  })
+  useQueueStore.setState({
+    items: [
+      {
+        kind: "verse",
+        id: "q",
+        source: "manual",
+        added_at: 1,
+        verse: kjv,
+        reference: "John 3:16",
+      },
+    ],
+    activeIndex: 0,
+  })
+  useSettingsStore.setState({
+    autoSplitLongVerses: false,
+    splitWordThreshold: 40,
+  })
+  useBroadcastStore.setState({
+    previewVerse: {
+      reference: "John 3:16 (KJV)",
+      segments: [{ text: "KJV preview", verseNumber: 16 }],
+    },
+    liveVerse: {
+      reference: "John 3:16 (KJV)",
+      segments: [{ text: "KJV live", verseNumber: 16 }],
+    },
+    history: [],
+  })
+})
+
+it("coalesces a rapid switch and lets only the current generation update every scripture surface", async () => {
+  const nivRequests: Array<ReturnType<typeof deferred<Verse | null>>> = []
+  mockedInvoke.mockImplementation(async (command, args) => {
+    if (command === "set_active_translation") return undefined
+    if (command !== "get_verse") return undefined
+    const translationId = (args as { translationId: number }).translationId
+    if (translationId === 2) {
+      const request = deferred<Verse | null>()
+      nivRequests.push(request)
+      return request.promise
+    }
+    return { ...kjv, id: 3, translation_id: 3, text: "ESV text" }
+  })
+
+  const nivWork = switchTranslation(2)
+  await vi.waitFor(() => expect(nivRequests.length).toBeGreaterThan(0))
+  const esvWork = switchTranslation(3)
+  nivRequests.forEach((request) =>
+    request.resolve({ ...kjv, id: 2, translation_id: 2, text: "NIV text" })
+  )
+  await Promise.all([nivWork, esvWork])
+
+  expect(useBibleStore.getState()).toMatchObject({
+    activeTranslationId: 3,
+    selectedVerse: { translation_id: 3, text: "ESV text" },
+  })
+  expect(useQueueStore.getState().items[0]).toMatchObject({
+    verse: { translation_id: 3, text: "ESV text" },
+  })
+  expect(useBroadcastStore.getState().previewVerse).toMatchObject({
+    reference: "John 3:16 (ESV)",
+    segments: [{ text: "ESV text" }],
+  })
+  expect(useBroadcastStore.getState().liveVerse).toMatchObject({
+    reference: "John 3:16 (ESV)",
+    segments: [{ text: "ESV text" }],
+  })
+  const persisted = mockedInvoke.mock.calls.filter(
+    ([command]) => command === "set_active_translation"
+  )
+  expect(persisted.at(-1)?.[1]).toEqual({ translationId: 3 })
+})
+
+it("preserves operator preview and live changes made while translation is fetching", async () => {
+  const request = deferred<Verse | null>()
+  mockedInvoke.mockImplementation(async (command) =>
+    command === "get_verse" ? request.promise : undefined
+  )
+
+  const work = switchTranslation(3)
+  await vi.waitFor(() =>
+    expect(
+      mockedInvoke.mock.calls.some(([command]) => command === "get_verse")
+    ).toBe(true)
+  )
+  const operatorPreview = {
+    reference: "Psalm 1:1 (KJV)",
+    segments: [{ text: "Operator preview", verseNumber: 1 }],
+  }
+  useBroadcastStore.getState().setPreviewVerse(operatorPreview)
+  useBroadcastStore.getState().setLiveVerse(null)
+  request.resolve({ ...kjv, id: 3, translation_id: 3, text: "ESV text" })
+  await work
+
+  expect(useBroadcastStore.getState().previewVerse).toBe(operatorPreview)
+  expect(useBroadcastStore.getState().liveVerse).toBeNull()
+})
