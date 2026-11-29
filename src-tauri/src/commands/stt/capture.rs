@@ -88,6 +88,7 @@ pub(super) struct CaptureConfig {
     pub gain: f32,
     pub session_dir: Option<std::path::PathBuf>,
     pub session_id: Option<i64>,
+    pub timing: Arc<rhema_stt::timing::TimingSession>,
     pub audio_send_tx: crossbeam_channel::Sender<Vec<i16>>,
     pub ready_tx: tokio::sync::oneshot::Sender<Result<(), String>>,
 }
@@ -103,6 +104,7 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
         session_dir,
         session_id,
         audio_send_tx,
+        timing,
         ready_tx,
     } = config;
     std::thread::Builder::new()
@@ -252,7 +254,9 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
                         }
 
                         // (b) Forward all audio to STT provider
-                        let _ = audio_send_tx.try_send(frame.samples);
+                        let samples = frame.samples.len();
+                        let accepted = audio_send_tx.try_send(frame.samples).is_ok();
+                        timing.captured(samples, frame.timestamp_ms, accepted, audio_send_tx.len());
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {

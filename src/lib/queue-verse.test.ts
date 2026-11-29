@@ -116,3 +116,23 @@ describe("queue verse actions", () => {
     expect(useQueueStore.getState().items).toHaveLength(queueLength)
   })
 })
+
+it("carries a detection trace through queue preview and the prepared take", () => {
+  const timing = { trace_id: "test-run:0:1", stream_id: 0, received_unix_ms: Date.now() }
+  let finish = () => {}
+  installPreparedTake(commit => { finish = commit })
+  useBroadcastStore.setState({ previewVerse: null, liveVerse: null })
+  try {
+    presentQueuedVerseLive(verse, 1, timing)
+    const preview = useBroadcastStore.getState().previewVerse!
+    expect(preview.timing?.trace_id).toBe(timing.trace_id)
+    expect(preview.timing?.preview_selected).toBeTypeOf("number")
+    expect(useBroadcastStore.getState().liveVerse).toBeNull()
+    finish()
+    const live = useBroadcastStore.getState().liveVerse!
+    expect(live.timing?.trace_id).toBe(timing.trace_id)
+    expect(live.timing?.go_live_requested).toBeTypeOf("number")
+    expect(live.timing?.go_live_committed).toBeTypeOf("number")
+    expect(useQueueStore.getState().items.some(item => "timing" in item)).toBe(false)
+  } finally { installPreparedTake(null) }
+})

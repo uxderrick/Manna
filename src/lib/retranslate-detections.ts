@@ -1,3 +1,4 @@
+import { logDetectionTiming } from "./detection-timing"
 import { invoke } from "@tauri-apps/api/core"
 import { useDetectionStore } from "@/stores/detection-store"
 import type { DetectionResult, Verse } from "@/types"
@@ -29,6 +30,8 @@ export async function retranslateDetections(
         detection.verse <= 0
       )
         return
+      const started = performance.now()
+      logDetectionTiming(detection.timing, "translation_lookup_started")
       try {
         const verse = await invoke<Verse | null>("get_verse", {
           translationId,
@@ -36,6 +39,7 @@ export async function retranslateDetections(
           chapter: detection.chapter,
           verse: detection.verse,
         })
+        logDetectionTiming(detection.timing, "translation_lookup", { elapsed_ms: performance.now() - started, found: !!verse?.text })
         if (
           !verse?.text ||
           verse.translation_id !== translationId ||
@@ -52,6 +56,7 @@ export async function retranslateDetections(
           translation_id: verse.translation_id,
         })
       } catch {
+        logDetectionTiming(detection.timing, "translation_lookup", { elapsed_ms: performance.now() - started, failed: true })
         failed = true
       }
     })

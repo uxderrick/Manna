@@ -8,7 +8,12 @@ use tauri::{AppHandle, Emitter, Manager, State};
     clippy::too_many_lines,
     reason = "sequential state-machine logic is clearer in one flow"
 )]
-pub(super) fn check_reading_mode(app: &AppHandle, transcript: &str, direct_found: bool) -> bool {
+pub(super) fn check_reading_mode(
+    app: &AppHandle,
+    transcript: &str,
+    direct_found: bool,
+    timing: &rhema_stt::timing::TranscriptTiming,
+) -> bool {
     use rhema_detection::ReadingMode;
 
     // If direct detection found a verse, consider starting/restarting reading mode.
@@ -170,6 +175,7 @@ pub(super) fn check_reading_mode(app: &AppHandle, transcript: &str, direct_found
                     let _ = app.emit("reading_mode_verse", &advance);
 
                     let result = crate::commands::detection::DetectionResult {
+                        timing: Some(timing.detected()),
                         verse_ref: reference,
                         verse_text: first_text,
                         book_name: change.book_name,
@@ -206,6 +212,7 @@ pub(super) fn check_reading_mode(app: &AppHandle, transcript: &str, direct_found
         let _ = app.emit("reading_mode_verse", &advance);
 
         let result = crate::commands::detection::DetectionResult {
+            timing: Some(timing.detected()),
             verse_ref: advance.reference.clone(),
             verse_text: advance.verse_text.clone(),
             book_name: advance.book_name.clone(),

@@ -55,12 +55,12 @@ function DetectionCard({ detection }: { detection: DetectionResult }) {
   const previewDetection = () => {
     if (!canPresent) return
     const verse = verseFromDetection()
-    useBroadcastStore.getState().setPreviewVerse(toVerseRenderData(verse, translation))
+    useBroadcastStore.getState().setPreviewVerse({ ...toVerseRenderData(verse, translation), timing: detection.timing })
   }
 
   const goLiveDetection = () => {
     if (!canPresent || isThisLive) return
-    presentQueuedVerseLive(verseFromDetection(), detection.confidence)
+    presentQueuedVerseLive(verseFromDetection(), detection.confidence, detection.timing)
   }
 
   return (
@@ -150,7 +150,7 @@ function DetectionCard({ detection }: { detection: DetectionResult }) {
               added_at: Date.now(),
             })
             if (wasEmpty) {
-              useBroadcastStore.getState().setPreviewVerse(toVerseRenderData(verse, translation))
+              useBroadcastStore.getState().setPreviewVerse({ ...toVerseRenderData(verse, translation), timing: detection.timing })
             }
           }}
         >

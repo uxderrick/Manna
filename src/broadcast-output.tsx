@@ -1,3 +1,4 @@
+import { markDetectionTiming, logDetectionTiming, timingElapsed } from "@/lib/detection-timing"
 import { YouTubePlayer } from "@/components/broadcast/youtube-player"
 import { initializeChurchAssets, resolveChurchAsset } from "@/lib/church-assets"
 import { getSpeakerPortraitUrl, SPEAKER_LOGO_MARK } from "@/lib/speaker-portrait"
@@ -520,6 +521,7 @@ export function BroadcastCanvas() {
       draw()
       const drawMs = Math.round(performance.now() - renderStarted)
       void info(`[BROADCAST-PREPARATION] output=${OUTPUT_ID} preparation_ms=${Math.round(preparationMs)} cache_hit=${frame && preparationMs === 0 ? 1 : 0}`).catch(() => {})
+      logDetectionTiming(data.verse?.timing, "output_draw", { output: OUTPUT_ID, draw_ms: drawMs, preparation_ms: Math.round(preparationMs), cache_hit: !!frame && preparationMs === 0 })
       cancelAfterPaintRef.current?.()
       cancelAfterPaintRef.current = afterBroadcastPaint(() => {
         if (data.sentAt != null) {
@@ -527,12 +529,19 @@ export function BroadcastCanvas() {
           void info(`[BROADCAST-TIMING] output=${OUTPUT_ID} transport_ms=${receivedAt - data.sentAt} draw_ms=${drawMs} paint_opportunity_ms=${Date.now() - data.sentAt} pending_images=${pendingImages}`)
             .catch(() => {})
         }
+        const timing = data.verse?.timing
+        if (timing) logDetectionTiming(timing, "paint_opportunity", {
+          output: OUTPUT_ID,
+          since_output_received_ms: timingElapsed(timing.output_received),
+          since_go_live_committed_ms: timingElapsed(timing.go_live_committed),
+        })
         pushNdiBurst()
       })
     }
     const unlisten = currentWindow.listen<BroadcastPayload>(`broadcast:verse-update:${OUTPUT_ID}`, event => {
       if (disposed) return
       const data = event.payload
+      if (data.verse?.timing) data.verse = { ...data.verse, timing: markDetectionTiming(data.verse.timing, "output_received") }
       const receivedAt = Date.now()
       const started = performance.now()
       const generation = ++liveGeneration

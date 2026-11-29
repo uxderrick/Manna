@@ -31,7 +31,9 @@ export function frameKey(data: BroadcastPayload): string {
       data.blankLogoUrl || "/manna-logo.png",
       data.blankVideoUrl ?? null,
     ])
-  return JSON.stringify([data.theme, data.verse])
+  const verse = data.verse ? { ...data.verse } : null
+  if (verse) delete verse.timing
+  return JSON.stringify([data.theme, verse])
 }
 export function videoFor(data: BroadcastPayload): string | null {
   if (data.notes) return null

@@ -1,3 +1,4 @@
+import { markDetectionTiming, logDetectionTiming } from "@/lib/detection-timing"
 import { useEffect, useRef, useState } from "react"
 import { MicOffIcon } from "lucide-react"
 import { invoke } from "@tauri-apps/api/core"
@@ -80,7 +81,9 @@ export function TranscriptPanel() {
   )
 
   // Listen for detection results from the backend (batch replaces previous detections)
-  useTauriEvent<DetectionResult[]>("verse_detections", (detections) => {
+  useTauriEvent<DetectionResult[]>("verse_detections", (incoming) => {
+    const detections = incoming.map(d => ({ ...d, timing: markDetectionTiming(d.timing, "frontend_received") }))
+    for (const d of detections) logDetectionTiming(d.timing, "detection_received", { reference: d.verse_ref, source: d.source })
     useDetectionStore.getState().addDetections(detections)
 
     // Record detections to active session
@@ -108,9 +111,13 @@ export function TranscriptPanel() {
 
     // ── Auto-broadcast mode ──────────────────────────────────────
     const { autoMode, confidenceThreshold, cooldownMs } = useSettingsStore.getState()
+    if (!autoMode) for (const d of detections) logDetectionTiming(d.timing, "manual_wait")
     if (autoMode) {
       const now = Date.now()
-      if (now - lastAutoBroadcastAtRef.current < cooldownMs) return // cooldown active
+      if (now - lastAutoBroadcastAtRef.current < cooldownMs) {
+        for (const d of detections) logDetectionTiming(d.timing, "auto_suppressed", { reason: "cooldown", remaining_ms: cooldownMs - (now - lastAutoBroadcastAtRef.current) })
+        return
+      }
 
       // Find the best detection that meets the threshold
       const best = detections
@@ -130,7 +137,7 @@ export function TranscriptPanel() {
           text: best.verse_text,
         }
         // Push directly to live screen — skip preview in auto mode
-        presentQueuedVerseLive(verse, best.confidence)
+        presentQueuedVerseLive(verse, best.confidence, best.timing)
       }
     }
   })

@@ -100,13 +100,18 @@ impl WsProvider for DeepgramClient {
         serde_json::json!({ "type": "CloseStream" }).to_string()
     }
 
+    fn timing_session(&self) -> Option<Arc<crate::timing::TimingSession>> {
+        self.config.timing.clone()
+    }
+
     fn parse_message<'a>(
         &'a self,
         text: &'a str,
         event_tx: &'a mpsc::Sender<TranscriptEvent>,
+        timing: Option<&'a crate::timing::StreamTiming>,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<bool, SttError>> + Send + 'a>> {
         Box::pin(async move {
-            parse_and_send(text, event_tx).await?;
+            parse_and_send(text, event_tx, timing).await?;
             Ok(false)
         })
     }
@@ -199,6 +204,7 @@ async fn flush_rest(
 async fn parse_and_send(
     text: &str,
     event_tx: &mpsc::Sender<TranscriptEvent>,
+    timing: Option<&crate::timing::StreamTiming>,
 ) -> Result<(), SttError> {
     let json: serde_json::Value =
         serde_json::from_str(text).map_err(|e| SttError::ParseError(e.to_string()))?;
@@ -269,15 +275,21 @@ async fn parse_and_send(
         })
         .unwrap_or_default();
 
+    let timing = timing.map(|timing| timing.transcript(words.last().map(|word| word.end)));
     let event = if is_final {
         TranscriptEvent::Final {
+            timing,
             transcript,
             words,
             confidence,
             speech_final,
         }
     } else {
-        TranscriptEvent::Partial { transcript, words }
+        TranscriptEvent::Partial {
+            transcript,
+            words,
+            timing,
+        }
     };
 
     event_tx
@@ -286,4 +298,31 @@ async fn parse_and_send(
         .map_err(|e| SttError::SendError(e.to_string()))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+    #[tokio::test]
+    async fn interim_results_keep_second_based_word_offsets() {
+        let session = crate::timing::TimingSession::new();
+        session.captured(1600, crate::timing::unix_ms(), true, 0);
+        let timing = session.stream(16_000);
+        timing.consumed(1600);
+        timing.sent(1600);
+        let (tx, mut rx) = mpsc::channel(4);
+        parse_and_send(r#"{"type":"Results","is_final":false,"channel":{"alternatives":[{"transcript":"John 1:1","words":[{"word":"John","start":0,"end":0.1,"confidence":0.99}]}]}}"#, &tx, Some(&timing)).await.unwrap();
+        match rx.recv().await.unwrap() {
+            TranscriptEvent::Partial {
+                transcript,
+                words,
+                timing,
+            } => {
+                assert_eq!(transcript, "John 1:1");
+                assert_eq!(words[0].end, 0.1);
+                assert!(timing.unwrap().send_to_transcript_ms.is_some());
+            }
+            event => panic!("Unexpected {event:?}"),
+        }
+    }
 }

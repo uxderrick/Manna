@@ -1,7 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "broadcast-logging",
-  "description": "Lets projector windows save broadcast timing measurements.",
-  "windows": ["broadcast", "broadcast-alt"],
-  "permissions": ["log:allow-log"]
+  "description": "Allow operator and output windows to write local presentation timing logs.",
+  "windows": [
+    "main",
+    "broadcast",
+    "broadcast-alt"
+  ],
+  "permissions": [
+    "log:allow-log"
+  ]
 }

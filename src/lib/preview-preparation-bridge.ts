@@ -1,3 +1,4 @@
+import { logDetectionTiming } from "./detection-timing"
 import { invoke } from "@tauri-apps/api/core"
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow"
@@ -64,6 +65,7 @@ export function startPreviewPreparation(): () => void {
   const coordinator = new PreviewPreparation((state) => {
     if (stopped) return
     if (state.phase !== "preparing") clearTimeout(timer)
+    logDetectionTiming(frames?.main.verse?.timing, "preparation_status", { phase: state.phase, request_id: state.requestId, waiting: state.waiting })
     usePreparationStore.setState({ ...state, error: state.error }, false)
   })
   const fail = (id: string, error: unknown) =>

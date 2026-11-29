@@ -115,6 +115,7 @@ impl DeepgramRestClient {
 
                         if !transcript.is_empty() {
                             events.push(TranscriptEvent::Final {
+                                timing: None,
                                 transcript,
                                 words,
                                 confidence,

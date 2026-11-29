@@ -1,3 +1,4 @@
+import { markDetectionTiming } from "@/lib/detection-timing"
 import { takePreparedPreview } from "@/lib/preview-preparation"
 import {
   parseBroadcastTheme,
@@ -368,6 +369,7 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
     get().syncBroadcastOutput()
   },
   setPreviewVerse: (previewVerse) => {
+    if (previewVerse?.timing) previewVerse = { ...previewVerse, timing: markDetectionTiming(previewVerse.timing, "preview_selected") }
     set({ previewVerse })
     if (!previewVerse) return
     const state = get()
@@ -475,9 +477,10 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
   goLive: () => {
     const { previewVerse } = get()
     if (!previewVerse) return
+    const requestedTiming = markDetectionTiming(previewVerse.timing, "go_live_requested")
     takePreparedPreview(() => {
       if (get().previewVerse !== previewVerse) return
-      get().setLiveVerse(previewVerse)
+      get().setLiveVerse(requestedTiming ? { ...previewVerse, timing: markDetectionTiming(requestedTiming, "go_live_committed") } : previewVerse)
       set({ previewVerse: null })
     })
   },

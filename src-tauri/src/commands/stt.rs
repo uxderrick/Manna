@@ -91,6 +91,7 @@ pub async fn start_transcription(
     let provider_name = provider.as_deref().unwrap_or(local::get_default_stt_provider());
 
     // ── 2. Build the STT provider ───────────────────────────────────────
+    let timing_session = rhema_stt::timing::TimingSession::new();
     let stt_provider: Arc<dyn SttProvider> = match provider_name {
         #[cfg(feature = "whisper")]
         "whisper" => {
@@ -132,6 +133,7 @@ pub async fn start_transcription(
                 sample_rate: 16_000,
                 encoding: "pcm_s16le".to_string(),
                 language: None,
+                timing: Some(timing_session.clone()),
             };
 
             Arc::new(rhema_stt::AssemblyAIClient::new(stt_config))
@@ -159,6 +161,7 @@ pub async fn start_transcription(
                 sample_rate: 16_000,
                 encoding: "linear16".to_string(),
                 language: None,
+                timing: Some(timing_session.clone()),
             };
 
             Arc::new(DeepgramClient::new(stt_config))
@@ -271,6 +274,7 @@ pub async fn start_transcription(
             session_dir,
             session_id,
             audio_send_tx,
+            timing: timing_session.clone(),
             ready_tx: capture_ready_tx,
         })
         .map_err(|e| {
@@ -310,24 +314,26 @@ pub async fn start_transcription(
     }));
 
     // Task B: consume TranscriptEvents, emit to frontend, run detection
+    let unmapped_timing = timing_session.stream(16_000);
     let evt_active = stt_active.clone();
     let event_app = app.clone();
 
     // Background semantic detection channel — non-blocking, drops if busy
-    let (semantic_tx, mut semantic_rx) = tokio::sync::mpsc::channel::<String>(4);
+    let (semantic_tx, mut semantic_rx) =
+        tokio::sync::mpsc::channel::<(String, rhema_stt::timing::TranscriptTiming)>(4);
 
     // Spawn semantic detection worker (runs ONNX inference without blocking transcript)
     let sem_app = app.clone();
     let semantic_active = stt_active.clone();
     let semantic_worker = tauri::async_runtime::spawn(async move {
-        while let Some(text) = semantic_rx.recv().await {
+        while let Some((text, timing)) = semantic_rx.recv().await {
             if !semantic_active.load(Ordering::SeqCst) {
                 break;
             }
             let worker_app = sem_app.clone();
             let worker_active = semantic_active.clone();
             if let Err(e) = tauri::async_runtime::spawn_blocking(move || {
-                run_semantic_detection(&worker_app, &text, &worker_active)
+                run_semantic_detection(&worker_app, &text, &timing, &worker_active)
             })
             .await
             {
@@ -337,16 +343,17 @@ pub async fn start_transcription(
     });
 
     // Background quotation matching channel — fast but separate thread
-    let (quotation_tx, mut quotation_rx) = tokio::sync::mpsc::channel::<String>(8);
+    let (quotation_tx, mut quotation_rx) =
+        tokio::sync::mpsc::channel::<(String, rhema_stt::timing::TranscriptTiming)>(8);
 
     let quot_app = app.clone();
     let quotation_active = stt_active.clone();
     let quotation_worker = tauri::async_runtime::spawn(async move {
-        while let Some(text) = quotation_rx.recv().await {
+        while let Some((text, timing)) = quotation_rx.recv().await {
             if !quotation_active.load(Ordering::SeqCst) {
                 break;
             }
-            run_quotation_matching(&quot_app, &text, &quotation_active);
+            run_quotation_matching(&quot_app, &text, &timing, &quotation_active);
         }
     });
 
@@ -354,14 +361,19 @@ pub async fn start_transcription(
         // Sentence buffer accumulates is_final fragments into complete sentences.
         // Flushes on sentence-ending punctuation or speech_final signal.
         let mut sentence_buf = rhema_detection::SentenceBuffer::new();
+        let mut sentence_timing: Option<rhema_stt::timing::TranscriptTiming> = None;
 
         while let Some(event) = event_rx.recv().await {
             match event {
-                TranscriptEvent::Partial { transcript, .. } => {
+                TranscriptEvent::Partial {
+                    transcript, timing, ..
+                } => {
+                    let timing = timing.unwrap_or_else(|| unmapped_timing.transcript(None));
                     if !transcript.is_empty() {
                         let _ = event_app.emit(
                             EVENT_TRANSCRIPT_PARTIAL,
                             TranscriptPayload {
+                                timing: Some(timing.clone()),
                                 text: transcript.clone(),
                                 is_final: false,
                                 confidence: 0.0,
@@ -373,20 +385,23 @@ pub async fn start_transcription(
                         // This makes detection feel instant for verbose forms
                         // like "Psalm chapter 2 verse 3" that take longer to
                         // finalize than compact "Psalm 2:3".
-                        run_direct_detection(&event_app, &transcript);
+                        run_direct_detection(&event_app, &transcript, &timing);
                     }
                 }
                 TranscriptEvent::Final {
                     transcript,
                     confidence,
                     speech_final,
+                    timing,
                     ..
                 } => {
+                    let timing = timing.unwrap_or_else(|| unmapped_timing.transcript(None));
                     if !transcript.is_empty() {
                         // Emit as permanent transcript segment (every is_final)
                         let _ = event_app.emit(
                             EVENT_TRANSCRIPT_FINAL,
                             TranscriptPayload {
+                                timing: Some(timing.clone()),
                                 text: transcript.clone(),
                                 is_final: true,
                                 confidence,
@@ -397,15 +412,20 @@ pub async fn start_transcription(
                         check_translation_command(&event_app, &transcript);
 
                         // Direct detection: instant (regex), runs on every is_final
-                        let direct_found = run_direct_detection(&event_app, &transcript);
+                        let direct_found = run_direct_detection(&event_app, &transcript, &timing);
 
                         // Reading mode: check if transcript matches expected verse
                         let reading_handled =
-                            check_reading_mode(&event_app, &transcript, direct_found);
+                            check_reading_mode(&event_app, &transcript, direct_found, &timing);
 
                         // Quotation matching: run on every is_final (fast, no ONNX)
                         if !direct_found && !reading_handled {
-                            let _ = quotation_tx.try_send(transcript.clone());
+                            if quotation_tx
+                                .try_send((transcript.clone(), timing.clone()))
+                                .is_err()
+                            {
+                                timing.log("quotation_queue_full");
+                            }
                         }
 
                         // Only accumulate for semantic if neither direct nor
@@ -415,22 +435,40 @@ pub async fn start_transcription(
                         if direct_found || reading_handled {
                             // Clear the sentence buffer — already handled
                             sentence_buf.force_flush();
-                        } else if let Some(sentence) = sentence_buf.append(&transcript) {
-                            let _ = semantic_tx.try_send(sentence);
+                            sentence_timing = None;
+                        } else {
+                            sentence_timing.get_or_insert_with(|| timing.clone());
+                            if let Some(sentence) = sentence_buf.append(&transcript) {
+                                let origin =
+                                    sentence_timing.take().unwrap_or_else(|| timing.clone());
+                                origin.log("semantic_enqueued");
+                                if semantic_tx.try_send((sentence, origin)).is_err() {
+                                    timing.log("semantic_queue_full");
+                                }
+                            }
                         }
                     }
 
                     // On speech_final: force-flush any remaining buffered text
                     if speech_final {
                         if let Some(sentence) = sentence_buf.force_flush() {
-                            let _ = semantic_tx.try_send(sentence);
+                            let origin = sentence_timing.take().unwrap_or_else(|| timing.clone());
+                            origin.log("semantic_enqueued");
+                            if semantic_tx.try_send((sentence, origin)).is_err() {
+                                timing.log("semantic_queue_full");
+                            }
                         }
                     }
                 }
                 TranscriptEvent::UtteranceEnd => {
                     // Fallback: flush sentence buffer on utterance end
                     if let Some(sentence) = sentence_buf.force_flush() {
-                        let _ = semantic_tx.try_send(sentence);
+                        if let Some(origin) = sentence_timing.take() {
+                            origin.log("semantic_enqueued");
+                            if semantic_tx.try_send((sentence, origin.clone())).is_err() {
+                                origin.log("semantic_queue_full");
+                            }
+                        }
                     }
                 }
                 TranscriptEvent::SpeechStarted => {
@@ -532,4 +570,15 @@ pub async fn verify_claude_key(api_key: String) -> Result<VerifyResult, String> 
 #[tauri::command]
 pub async fn verify_deepseek_key(api_key: String) -> Result<VerifyResult, String> {
     verification::verify_deepseek_key(api_key).await
+}
+
+fn stamp_detections(
+    results: &mut [crate::commands::detection::DetectionResult],
+    timing: &rhema_stt::timing::TranscriptTiming,
+) {
+    let trace = timing.detected();
+    trace.log("detection_emitted");
+    for result in results {
+        result.timing = Some(trace.clone());
+    }
 }

@@ -44,6 +44,7 @@ export interface WordHitBox {
 }
 
 export interface VerseRenderData {
+  timing?: import("@/lib/detection-timing").DetectionTiming
   hideReference?: boolean
   reference: string
   segments: VerseSegment[]

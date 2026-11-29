@@ -26,6 +26,7 @@ pub mod error;
 pub mod keyterms;
 pub mod provider;
 pub mod rest;
+pub mod timing;
 pub mod types;
 pub mod ws_runtime;
 

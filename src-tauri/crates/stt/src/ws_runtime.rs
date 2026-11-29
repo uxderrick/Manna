@@ -60,6 +60,10 @@ pub trait WsProvider: Send + Sync + 'static {
         None
     }
 
+    fn timing_session(&self) -> Option<Arc<crate::timing::TimingSession>> {
+        None
+    }
+
     /// Parse one text frame and forward events.
     ///
     /// Returns `Ok(true)` to break out of the receive loop (e.g. explicit
@@ -68,6 +72,7 @@ pub trait WsProvider: Send + Sync + 'static {
         &'a self,
         text: &'a str,
         event_tx: &'a mpsc::Sender<TranscriptEvent>,
+        timing: Option<&'a crate::timing::StreamTiming>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, SttError>> + Send + 'a>>;
 }
 
@@ -273,6 +278,9 @@ async fn try_connect<P: WsProvider>(
     let recv_error_flag = Arc::new(AtomicBool::new(false));
     let send_err = send_error_flag.clone();
     let recv_err = recv_error_flag.clone();
+    let timing = provider
+        .timing_session()
+        .map(|session| session.stream(realtime_rate.unwrap_or(16_000)));
 
     let keepalive = provider.keepalive_frame();
     let close_frame = provider.close_frame();
@@ -291,6 +299,7 @@ async fn try_connect<P: WsProvider>(
 
     // Blocking audio reader: crossbeam → tokio channel.
     let audio_reader = {
+        let timing = timing.clone();
         let ws_tx = ws_tx.clone();
         let cancelled = send_cancelled.clone();
         let send_keepalive = keepalive.is_some();
@@ -312,6 +321,9 @@ async fn try_connect<P: WsProvider>(
 
                 match audio_rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(samples) => {
+                        if let Some(timing) = &timing {
+                            timing.consumed(samples.len());
+                        }
                         for sample in &samples {
                             batch_buf.extend_from_slice(&sample.to_le_bytes());
                         }
@@ -359,6 +371,7 @@ async fn try_connect<P: WsProvider>(
 
     // Async writer: tokio channel → WebSocket.
     let writer_cancelled = cancelled.clone();
+    let writer_timing = timing.clone();
     let mut ws_writer = tokio::spawn(async move {
         let mut sent_audio = false;
         let mut next_audio_at = tokio::time::Instant::now();
@@ -378,6 +391,9 @@ async fn try_connect<P: WsProvider>(
                         log::error!("{tag} ws_writer: audio send error: {e}");
                         send_err.store(true, Ordering::SeqCst);
                         break;
+                    }
+                    if let Some(timing) = &writer_timing {
+                        timing.sent(samples);
                     }
                     if let Some(rate) = realtime_rate {
                         // Anchor to the actual send, so a stall never earns catch-up credit.
@@ -416,7 +432,10 @@ async fn try_connect<P: WsProvider>(
             }
             match msg_result {
                 Ok(Message::Text(text)) => {
-                    match provider.parse_message(&text, &receiver_event_tx).await {
+                    match provider
+                        .parse_message(&text, &receiver_event_tx, timing.as_deref())
+                        .await
+                    {
                         Ok(true) => break,
                         Ok(false) => {}
                         Err(e) => log::warn!("{tag} receiver: parse error: {e}"),
@@ -510,9 +529,10 @@ mod prepared_connection_tests {
             &'a self,
             text: &'a str,
             tx: &'a mpsc::Sender<TranscriptEvent>,
+            timing: Option<&'a crate::timing::StreamTiming>,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, SttError>> + Send + 'a>>
         {
-            self.client.parse_message(text, tx)
+            self.client.parse_message(text, tx, timing)
         }
     }
 
