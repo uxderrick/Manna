@@ -374,12 +374,15 @@ async fn try_connect<P: WsProvider>(
     let writer_timing = timing.clone();
     let mut ws_writer = tokio::spawn(async move {
         let mut sent_audio = false;
-        let mut next_audio_at = tokio::time::Instant::now();
+        let mut pacer = realtime_rate
+            .and_then(std::num::NonZeroU32::new)
+            .map(crate::audio_pacing::AudioPacer::new);
         while let Some(cmd) = ws_rx.recv().await {
             match cmd {
                 WsCommand::Audio(data) => {
-                    if realtime_rate.is_some() {
-                        tokio::time::sleep_until(next_audio_at).await;
+                    if let Some(pacer) = &mut pacer {
+                        let deadline = pacer.deadline(std::time::Instant::now());
+                        tokio::time::sleep_until(deadline.into()).await;
                         if writer_cancelled.load(Ordering::SeqCst) {
                             let _ = write.send(Message::Text(close_frame.clone().into())).await;
                             let _ = write.close().await;
@@ -395,10 +398,8 @@ async fn try_connect<P: WsProvider>(
                     if let Some(timing) = &writer_timing {
                         timing.sent(samples);
                     }
-                    if let Some(rate) = realtime_rate {
-                        // Anchor to the actual send, so a stall never earns catch-up credit.
-                        next_audio_at = tokio::time::Instant::now()
-                            + Duration::from_micros(samples as u64 * 1_000_000 / u64::from(rate));
+                    if let Some(pacer) = &mut pacer {
+                        pacer.sent(samples, std::time::Instant::now());
                     }
                     if !sent_audio {
                         log::info!("{tag}: first audio batch sent");
