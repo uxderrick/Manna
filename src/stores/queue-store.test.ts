@@ -212,3 +212,91 @@ it("retains YouTube link metadata in the queue without downloading a file", () =
   useQueueStore.getState().enqueueImage({url:"https://www.youtube.com/watch?v=M7lc1UVf-VE",label:"Worship",mediaType:"youtube",provider:"youtube"})
   expect(useQueueStore.getState().items[0]).toMatchObject({kind:"image",mediaType:"youtube",provider:"youtube",url:"https://www.youtube.com/watch?v=M7lc1UVf-VE"})
 })
+
+describe("queue-store state replacement", () => {
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+    })
+    useQueueStore.setState({ items: [], activeIndex: null })
+    useSessionStore.setState({
+      activeSession: { id: 42 } as NonNullable<
+        ReturnType<typeof useSessionStore.getState>["activeSession"]
+      >,
+    })
+    vi.mocked(localStorage.setItem).mockClear()
+  })
+
+  it("persists replacement items with their active index as one coherent state", () => {
+    const items = [queueVerse({ id: "replacement" })]
+
+    useQueueStore.getState().replaceQueueState({ items, activeIndex: 0 })
+
+    expect(useQueueStore.getState()).toMatchObject({ items, activeIndex: 0 })
+    expect(localStorage.setItem).toHaveBeenCalledOnce()
+    expect(
+      JSON.parse(vi.mocked(localStorage.setItem).mock.calls[0][1])
+    ).toEqual({
+      sessionId: 42,
+      items,
+      activeIndex: 0,
+    })
+  })
+})
+
+describe("queue hydration presenter restoration", () => {
+  beforeEach(() => {
+    useQueueStore.setState({ items: [], activeIndex: null })
+    useBibleStore.setState({ selectedVerse: null, pendingNavigation: null })
+  })
+
+  it("restores the active split scripture into Bible selection and navigation", () => {
+    const chunk = queueVerse({
+      id: "restored",
+      chunk: { groupId: "g", index: 2, total: 3, text: "part two" },
+    })
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() =>
+        JSON.stringify({ sessionId: 7, items: [chunk], activeIndex: 0 })
+      ),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+    })
+
+    hydrateQueue(7)
+
+    expect(useBibleStore.getState().selectedVerse).toEqual(longVerse)
+    expect(useBibleStore.getState().pendingNavigation).toEqual({
+      bookNumber: 43,
+      chapter: 3,
+      verse: 16,
+    })
+  })
+
+  it("does not treat a restored active image as scripture", () => {
+    const activeImage: QueueItem = {
+      kind: "image",
+      id: "image",
+      source: "manual",
+      added_at: 1,
+      url: "image.jpg",
+      label: "Image",
+      provider: "local",
+    }
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() =>
+        JSON.stringify({ sessionId: 8, items: [activeImage], activeIndex: 0 })
+      ),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+    })
+
+    hydrateQueue(8)
+
+    expect(useBibleStore.getState().selectedVerse).toBeNull()
+    expect(useBibleStore.getState().pendingNavigation).toBeNull()
+  })
+})
