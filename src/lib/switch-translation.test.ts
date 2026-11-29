@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest"
 import { invoke } from "@tauri-apps/api/core"
-import type { Verse } from "@/types"
+import type { Book, Verse } from "@/types"
 import { useBibleStore } from "@/stores/bible-store"
 import { useBroadcastStore } from "@/stores/broadcast-store"
 import { useQueueStore } from "@/stores/queue-store"
@@ -44,28 +44,32 @@ beforeEach(() => {
     translations: [
       {
         id: 1,
-        name: "King James",
+        title: "King James",
         abbreviation: "KJV",
         language: "English",
-        is_default: true,
+        is_copyrighted: false,
+        is_downloaded: true,
       },
       {
         id: 2,
-        name: "New International",
+        title: "New International",
         abbreviation: "NIV",
         language: "English",
-        is_default: false,
+        is_copyrighted: false,
+        is_downloaded: true,
       },
       {
         id: 3,
-        name: "English Standard",
+        title: "English Standard",
         abbreviation: "ESV",
         language: "English",
-        is_default: false,
+        is_copyrighted: false,
+        is_downloaded: true,
       },
     ],
     books: [
       {
+        id: 43,
         translation_id: 1,
         book_number: 43,
         name: "John",
@@ -81,7 +85,8 @@ beforeEach(() => {
         kind: "verse",
         id: "q",
         source: "manual",
-        added_at: 1,
+        confidence: 1,
+    added_at: 1,
         verse: kjv,
         reference: "John 3:16",
       },
@@ -194,15 +199,7 @@ it("preserves a same-location selected verse replacement made while translation 
 })
 
 it("does not commit stale book metadata after a rapid switch", async () => {
-  const nivBooks = deferred<
-    Array<{
-      translation_id: number
-      book_number: number
-      name: string
-      abbreviation: string
-      testament: string
-    }>
-  >()
+  const nivBooks = deferred<Book[]>()
   const committedBookTranslations: number[][] = []
   useBibleStore.setState({ books: [] })
   const unsubscribe = useBibleStore.subscribe((state, previous) => {
@@ -219,7 +216,8 @@ it("does not commit stale book metadata after a rapid switch", async () => {
       if (translationId === 2) return nivBooks.promise
       return [
         {
-          translation_id: 3,
+          id: 43,
+        translation_id: 3,
           book_number: 43,
           name: "John",
           abbreviation: "Jn",
@@ -246,7 +244,8 @@ it("does not commit stale book metadata after a rapid switch", async () => {
   const esvWork = switchTranslation(3)
   nivBooks.resolve([
     {
-      translation_id: 2,
+      id: 43,
+        translation_id: 2,
       book_number: 43,
       name: "NIV John",
       abbreviation: "NIV-Jn",

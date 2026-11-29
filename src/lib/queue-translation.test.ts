@@ -21,7 +21,7 @@ const translations: Translation[] = [
   },
 ]
 
-function verseItem(translationId: number): QueueItem {
+function verseItem(translationId: number): Extract<QueueItem, { kind: "verse" }> {
   const verse: Verse = {
     id: 1,
     translation_id: translationId,

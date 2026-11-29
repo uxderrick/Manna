@@ -41,6 +41,7 @@ function verseItem(
     kind: "verse",
     id,
     source: "manual",
+    confidence: 1,
     added_at: 1,
     verse,
     reference: chunk

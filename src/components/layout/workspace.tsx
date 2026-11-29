@@ -66,13 +66,6 @@ function HorizontalHandle() {
 /*  Placeholder tab content                                                   */
 /* -------------------------------------------------------------------------- */
 
-function Placeholder({ label }: { label: string }) {
-  return (
-    <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-      {label} — coming in Wave 2
-    </div>
-  )
-}
 
 /* -------------------------------------------------------------------------- */
 /*  Constants                                                                 */

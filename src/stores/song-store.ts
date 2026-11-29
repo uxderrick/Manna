@@ -186,6 +186,7 @@ export const useSongStore = create<SongStore>((set, get) => ({
       meter: null,
       scriptureRef: null,
       category: null,
+      createdAt: Date.now(),
     }
     await get().saveSong(song)
     return song
@@ -222,6 +223,7 @@ export const useSongStore = create<SongStore>((set, get) => ({
       meter: null,
       scriptureRef: null,
       category: null,
+      createdAt: Date.now(),
     }
     await get().saveSong(song)
     return song

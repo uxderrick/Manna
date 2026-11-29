@@ -54,7 +54,7 @@ describe("queue-store long verse splitting", () => {
       items.map((item) => (item.kind === "verse" ? item.chunk?.groupId : null))
     )
     expect(groupIds.size).toBe(1)
-    expect(items.map((item) => item.reference)).toEqual([
+    expect(items.map((item) => item.kind === "verse" ? item.reference : null)).toEqual([
       "John 3:16 (1/3)",
       "John 3:16 (2/3)",
       "John 3:16 (3/3)",

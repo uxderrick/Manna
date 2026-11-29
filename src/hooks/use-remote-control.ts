@@ -175,7 +175,7 @@ function findCurrentVerseIndex(): number | null {
 
   const { items } = useQueueStore.getState()
   const index = items.findIndex(
-    (item) => item.reference === liveVerse.reference
+    (item) => item.kind !== "image" && item.reference === liveVerse.reference
   )
   return index >= 0 ? index : null
 }

@@ -48,6 +48,7 @@ interface MonitorInfo {
   x: number
   y: number
   scale: number
+  is_primary: boolean
 }
 
 export function SessionsLanding() {

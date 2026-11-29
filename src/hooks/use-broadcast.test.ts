@@ -29,6 +29,7 @@ beforeEach(() => {
   useBibleStore.setState({
     books: [
       {
+        id: 43,
         translation_id: 1,
         book_number: 1,
         name: "Genesis",

@@ -949,7 +949,7 @@ function renderVerseImpl(
   const referenceRect = metrics.referenceRect
   const verseRect = metrics.verseRect
   const scale = options?.scale ?? 1
-  const divider = (scaledTheme as Record<string, unknown>).divider as
+  const divider = scaledTheme.divider as
     | { style: string; color: string; width: number; opacity: number; dotCount: number; dotSize: number }
     | undefined
   const resolvedDivider = divider ?? { style: "none" as const, color: "#fff", width: 0, opacity: 0, dotCount: 0, dotSize: 0 }

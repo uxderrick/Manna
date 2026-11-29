@@ -27,7 +27,6 @@ import {
   MicIcon,
   TvIcon,
   KeyIcon,
-  SettingsIcon,
   CheckIcon,
   BookOpenIcon,
   MusicIcon,
@@ -41,7 +40,7 @@ import {
   XIcon,
   PaletteIcon,
 } from "lucide-react"
-import { useSettingsStore, persistDeepgramApiKey, persistAssemblyAiApiKey, persistClaudeApiKey, persistDeepseekApiKey, persistGeniusToken, persistEnabledHymnals, persistAutoMode, persistConfidenceThreshold, persistSttProvider, persistPexelsApiKey, persistUnsplashApiKey, persistBraveApiKey, persistAutoSplitLongVerses, persistSplitWordThreshold } from "@/stores"
+import { useSettingsStore, persistDeepgramApiKey, persistAssemblyAiApiKey, persistDeepseekApiKey, persistGeniusToken, persistEnabledHymnals, persistAutoMode, persistConfidenceThreshold, persistSttProvider, persistPexelsApiKey, persistUnsplashApiKey, persistBraveApiKey, persistAutoSplitLongVerses, persistSplitWordThreshold } from "@/stores"
 import { checkForUpdates } from "@/hooks/use-updater"
 import { HYMNAL_NAMES, HYMNAL_SOURCES } from "@/types"
 import { AudioTestPanel } from "@/components/audio-test-panel"
@@ -139,9 +138,7 @@ const navGroups: NavGroup[] = ["Setup", "Output", "Integrations", "Maintenance",
 function AudioSection() {
   const {
     audioDeviceId,
-    setAudioDeviceId,
     gain,
-    setGain,
   } = useSettingsStore()
 
   const [devices, setDevices] = useState<DeviceInfo[]>([])
@@ -379,9 +376,7 @@ function SpeechSection() {
 function DisplayModeSection() {
   const {
     autoMode,
-    setAutoMode,
     confidenceThreshold,
-    setConfidenceThreshold,
     autoSplitLongVerses,
     splitWordThreshold,
   } = useSettingsStore()
@@ -1093,8 +1088,6 @@ interface CommandLogEntry {
 }
 
 function RemoteControlSection() {
-  const [oscEnabled, setOscEnabled] = useState(false)
-  const [httpEnabled, setHttpEnabled] = useState(false)
   const [oscPort, setOscPort] = useState("8000")
   const [httpPort, setHttpPort] = useState("8080")
   const [oscStatus, setOscStatus] = useState<RemoteStatus>({ running: false, port: null })
@@ -1160,12 +1153,12 @@ function RemoteControlSection() {
     try {
       if (oscStatus.running) {
         await invoke("stop_osc")
-        setOscEnabled(false)
+
         setOscError(null)
       } else {
         const port = parseInt(oscPort) || 8000
         const boundPort = await invoke<number>("start_osc", { port })
-        setOscEnabled(true)
+
         setOscPort(String(boundPort))
         setOscError(null)
       }
@@ -1178,12 +1171,12 @@ function RemoteControlSection() {
     try {
       if (httpStatus.running) {
         await invoke("stop_http")
-        setHttpEnabled(false)
+
         setHttpError(null)
       } else {
         const port = parseInt(httpPort) || 8080
         const boundPort = await invoke<number>("start_http", { port })
-        setHttpEnabled(true)
+
         setHttpPort(String(boundPort))
         setHttpError(null)
       }

@@ -29,9 +29,11 @@ describe("queue verse actions", () => {
       translations: [
         {
           id: 1,
-          name: "King James Version",
+          title: "King James Version",
           abbreviation: "KJV",
           language: "English",
+          is_copyrighted: false,
+          is_downloaded: true,
         },
       ],
       activeTranslationId: 1,

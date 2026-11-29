@@ -84,6 +84,7 @@ export function PasteLyricsDialog({
       meter: null,
       scriptureRef: null,
       category: null,
+      createdAt: Date.now(),
     }
 
     setSaving(true)

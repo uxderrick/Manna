@@ -360,7 +360,7 @@ function QueueGroup({
   block: Extract<QueueBlock, { kind: "group" }>
   collapsed: boolean
   onToggle: () => void
-  activeIndex: number
+  activeIndex: number | null
   isNewest: boolean
   translations: Translation[]
 }) {
@@ -375,7 +375,7 @@ function QueueGroup({
   const label =
     block.groupKind === "song"
       ? (songTitle ?? `Song ${block.songId}`)
-      : stripChunkSuffix(block.items[0].item.reference)
+      : stripChunkSuffix(block.items[0].item.kind === "verse" ? block.items[0].item.reference : "")
   const translationLabel = queueItemTranslation(
     block.items[0].item,
     translations
