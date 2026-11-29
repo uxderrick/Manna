@@ -108,6 +108,10 @@ impl WsProvider for AssemblyAIClient {
         true
     }
 
+    fn audio_readiness(&self) -> Option<Arc<AtomicBool>> {
+        self.config.audio_ready.clone()
+    }
+
     fn timing_session(&self) -> Option<Arc<crate::timing::TimingSession>> {
         self.config.timing.clone()
     }

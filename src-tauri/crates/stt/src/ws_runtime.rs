@@ -60,6 +60,10 @@ pub trait WsProvider: Send + Sync + 'static {
         None
     }
 
+    fn audio_readiness(&self) -> Option<Arc<AtomicBool>> {
+        None
+    }
+
     fn timing_session(&self) -> Option<Arc<crate::timing::TimingSession>> {
         None
     }
@@ -266,6 +270,12 @@ async fn try_connect<P: WsProvider>(
         response.status(),
         started.elapsed().as_millis()
     );
+    if cancelled.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    if let Some(ready) = provider.audio_readiness() {
+        ready.store(true, Ordering::Release);
+    }
     let _ = event_tx.send(TranscriptEvent::Connected).await;
 
     let (mut write, mut read) = ws_stream.split();
@@ -526,6 +536,9 @@ mod prepared_connection_tests {
         fn realtime_sample_rate(&self) -> Option<u32> {
             self.client.realtime_sample_rate()
         }
+        fn audio_readiness(&self) -> Option<Arc<AtomicBool>> {
+            self.client.audio_readiness()
+        }
         fn parse_message<'a>(
             &'a self,
             text: &'a str,
@@ -535,6 +548,81 @@ mod prepared_connection_tests {
         {
             self.client.parse_message(text, tx, timing)
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn startup_gate_waits_for_session_begin_and_preserves_first_live_audio() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ready = Arc::new(AtomicBool::new(false));
+        let provider = LocalAssemblyAI {
+            url: format!("ws://{}/", listener.local_addr().unwrap()),
+            client: crate::AssemblyAIClient::new(crate::SttConfig {
+                audio_ready: Some(ready.clone()),
+                ..Default::default()
+            }),
+        };
+        let (upgrade_tx, upgrade_rx) = tokio::sync::oneshot::channel();
+        let (begin_tx, begin_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            upgrade_tx.send(()).unwrap();
+            begin_rx.await.unwrap();
+            socket
+                .send(Message::Text(r#"{"type":"Begin"}"#.into()))
+                .await
+                .unwrap();
+            let mut samples = Vec::new();
+            while let Some(Ok(message)) = socket.next().await {
+                match message {
+                    Message::Binary(bytes) => samples.extend(
+                        bytes
+                            .chunks_exact(2)
+                            .map(|b| i16::from_le_bytes([b[0], b[1]])),
+                    ),
+                    Message::Text(_) => {
+                        let _ = socket
+                            .send(Message::Text(r#"{"type":"Termination"}"#.into()))
+                            .await;
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            samples
+        });
+        let (audio_tx, audio_rx) = crossbeam_channel::bounded(4);
+        let (event_tx, mut event_rx) = mpsc::channel(16);
+        let connection = tokio::spawn(async move {
+            try_connect(
+                &provider,
+                audio_rx,
+                event_tx,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await
+        });
+        upgrade_rx.await.unwrap();
+        assert!(
+            !ready.load(Ordering::Acquire),
+            "HTTP upgrade is not speech readiness"
+        );
+        assert!(event_rx.try_recv().is_err());
+        begin_tx.send(()).unwrap();
+        assert!(matches!(
+            event_rx.recv().await,
+            Some(TranscriptEvent::Connected)
+        ));
+        assert!(ready.load(Ordering::Acquire));
+        audio_tx.send(vec![1234; 800]).unwrap();
+        drop(audio_tx);
+        tokio::time::timeout(Duration::from_secs(3), connection)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(server.await.unwrap(), vec![1234; 800]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -849,8 +937,26 @@ mod prepared_connection_tests {
                 .await
                 .unwrap();
         });
-        let request = format!("ws://{addr}/").into_client_request().unwrap();
-        let result = connect_session(request, None).await;
+        let ready = Arc::new(AtomicBool::new(false));
+        let provider = LocalAssemblyAI {
+            url: format!("ws://{addr}/"),
+            client: crate::AssemblyAIClient::new(crate::SttConfig {
+                audio_ready: Some(ready.clone()),
+                ..Default::default()
+            }),
+        };
+        let (_audio_tx, audio_rx) = crossbeam_channel::bounded(4);
+        let (event_tx, mut event_rx) = mpsc::channel(4);
+        let result = try_connect(
+            &provider,
+            audio_rx,
+            event_tx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+        assert!(!ready.load(Ordering::Acquire));
+        assert!(event_rx.try_recv().is_err());
         assert!(
             matches!(result, Err(SttError::ConnectionFailed(ref message)) if message.contains("rejected"))
         );

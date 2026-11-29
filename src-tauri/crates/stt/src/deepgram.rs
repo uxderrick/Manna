@@ -100,6 +100,10 @@ impl WsProvider for DeepgramClient {
         serde_json::json!({ "type": "CloseStream" }).to_string()
     }
 
+    fn audio_readiness(&self) -> Option<Arc<AtomicBool>> {
+        self.config.audio_ready.clone()
+    }
+
     fn timing_session(&self) -> Option<Arc<crate::timing::TimingSession>> {
         self.config.timing.clone()
     }
@@ -143,6 +147,11 @@ impl SttProvider for DeepgramClient {
             let _ = event_tx.send(TranscriptEvent::Reconnecting).await;
 
             let rest_client = crate::rest::DeepgramRestClient::new(self.config.clone());
+            if !self.cancelled.load(Ordering::SeqCst) {
+                if let Some(ready) = &self.config.audio_ready {
+                    ready.store(true, Ordering::Release);
+                }
+            }
             let mut audio_buffer: Vec<i16> = Vec::new();
             let flush_interval = Duration::from_secs(5);
             let mut last_flush = std::time::Instant::now();

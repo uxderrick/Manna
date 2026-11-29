@@ -21,7 +21,7 @@ use semantic::run_semantic_detection;
 use translation::check_translation_command;
 pub use verification::VerifyResult;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -88,9 +88,12 @@ pub async fn start_transcription(
         }
     }
 
-    let provider_name = provider.as_deref().unwrap_or(local::get_default_stt_provider());
+    let provider_name = provider
+        .as_deref()
+        .unwrap_or(local::get_default_stt_provider());
 
     // ── 2. Build the STT provider ───────────────────────────────────────
+    let recognition_ready = Arc::new(AtomicBool::new(false));
     let timing_session = rhema_stt::timing::TimingSession::new();
     let stt_provider: Arc<dyn SttProvider> = match provider_name {
         #[cfg(feature = "whisper")]
@@ -134,6 +137,7 @@ pub async fn start_transcription(
                 encoding: "pcm_s16le".to_string(),
                 language: None,
                 timing: Some(timing_session.clone()),
+                audio_ready: Some(recognition_ready.clone()),
             };
 
             Arc::new(rhema_stt::AssemblyAIClient::new(stt_config))
@@ -162,6 +166,7 @@ pub async fn start_transcription(
                 encoding: "linear16".to_string(),
                 language: None,
                 timing: Some(timing_session.clone()),
+                audio_ready: Some(recognition_ready.clone()),
             };
 
             Arc::new(DeepgramClient::new(stt_config))
@@ -275,6 +280,7 @@ pub async fn start_transcription(
             session_id,
             audio_send_tx,
             timing: timing_session.clone(),
+            recognition_ready: recognition_ready.clone(),
             ready_tx: capture_ready_tx,
         })
         .map_err(|e| {
@@ -479,6 +485,9 @@ pub async fn start_transcription(
                     let _ = event_app.emit("stt_error", msg);
                 }
                 TranscriptEvent::Connected => {
+                    if evt_active.load(Ordering::SeqCst) {
+                        recognition_ready.store(true, Ordering::Release);
+                    }
                     log::info!("[STT] Connected");
                     let _ = event_app.emit("stt_connected", ());
                 }

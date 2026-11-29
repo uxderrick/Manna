@@ -88,6 +88,7 @@ pub(super) struct CaptureConfig {
     pub gain: f32,
     pub session_dir: Option<std::path::PathBuf>,
     pub session_id: Option<i64>,
+    pub recognition_ready: Arc<AtomicBool>,
     pub timing: Arc<rhema_stt::timing::TimingSession>,
     pub audio_send_tx: crossbeam_channel::Sender<Vec<i16>>,
     pub ready_tx: tokio::sync::oneshot::Sender<Result<(), String>>,
@@ -105,6 +106,7 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
         session_id,
         audio_send_tx,
         timing,
+        recognition_ready,
         ready_tx,
     } = config;
     std::thread::Builder::new()
@@ -183,6 +185,8 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
             // frame before allowing the speech connection to start.
             let mut ready_tx = Some(ready_tx);
 
+            let mut withheld_samples = 0_u64;
+            let mut startup_reported = false;
             let mut frame_count: u64 = 0;
 
             loop {
@@ -253,10 +257,18 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
                             }
                         }
 
-                        // (b) Forward all audio to STT provider
+                        // (b) Record startup audio, but do not queue it for live recognition.
                         let samples = frame.samples.len();
-                        let accepted = audio_send_tx.try_send(frame.samples).is_ok();
-                        timing.captured(samples, frame.timestamp_ms, accepted, audio_send_tx.len());
+                        match forward_recognition_audio(&recognition_ready, frame.samples, &audio_send_tx) {
+                            ForwardResult::Waiting => withheld_samples += samples as u64,
+                            result => {
+                                if !startup_reported {
+                                    log::info!("[AUDIO-STARTUP] withheld_before_ready_ms={}", withheld_samples * 1000 / 16000);
+                                    startup_reported = true;
+                                }
+                                timing.captured(samples, frame.timestamp_ms, result == ForwardResult::Sent, audio_send_tx.len());
+                            }
+                        }
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
@@ -288,4 +300,47 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
             audio_active.store(false, Ordering::SeqCst);
             log::info!("Audio capture stopped on fanout thread");
         })
+}
+
+#[derive(Debug, PartialEq)]
+enum ForwardResult {
+    Waiting,
+    Sent,
+    Full,
+}
+fn forward_recognition_audio(
+    ready: &AtomicBool,
+    samples: Vec<i16>,
+    sender: &crossbeam_channel::Sender<Vec<i16>>,
+) -> ForwardResult {
+    if !ready.load(Ordering::Acquire) {
+        return ForwardResult::Waiting;
+    }
+    if sender.try_send(samples).is_ok() {
+        ForwardResult::Sent
+    } else {
+        ForwardResult::Full
+    }
+}
+#[cfg(test)]
+mod forwarding_tests {
+    use super::*;
+    #[test]
+    fn handshake_audio_does_not_fill_the_recognition_queue() {
+        let ready = AtomicBool::new(false);
+        let (tx, rx) = crossbeam_channel::bounded(4);
+        for _ in 0..1000 {
+            assert_eq!(
+                forward_recognition_audio(&ready, vec![1; 160], &tx),
+                ForwardResult::Waiting
+            );
+        }
+        assert!(rx.is_empty());
+        ready.store(true, Ordering::Release);
+        assert_eq!(
+            forward_recognition_audio(&ready, vec![2; 160], &tx),
+            ForwardResult::Sent
+        );
+        assert_eq!(rx.recv().unwrap(), vec![2; 160]);
+    }
 }
