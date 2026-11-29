@@ -24,7 +24,6 @@ export function AnalyticsPanel() {
   const [loading, setLoading] = useState(true)
 
   const loadData = () => {
-    setLoading(true)
     Promise.all([
       invoke<AggregateStats>("get_aggregate_stats"),
       invoke<VerseFrequency[]>("get_verse_frequency", { limit: 10 }),
@@ -52,7 +51,7 @@ export function AnalyticsPanel() {
   return (
     <div className="flex h-full min-w-0 flex-col overflow-hidden bg-card">
       <PanelHeader title="Analytics">
-        <button onClick={loadData} className="text-[10px] text-muted-foreground hover:text-foreground">
+        <button onClick={() => { setLoading(true); loadData() }} className="text-[10px] text-muted-foreground hover:text-foreground">
           Refresh
         </button>
       </PanelHeader>

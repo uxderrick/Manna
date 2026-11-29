@@ -193,7 +193,7 @@ interface AnnouncementPayload {
   paused?: boolean
 }
 
-function BroadcastCanvas() {
+export function BroadcastCanvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const latestData = useRef<BroadcastPayload | null>(null)
   const announcementRef = useRef<AnnouncementPayload | null>(null)

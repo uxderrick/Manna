@@ -121,16 +121,22 @@ export function CrossRefPanel() {
   const activeTranslationId = useBibleStore((s) => s.activeTranslationId)
   const books = useBibleStore((s) => s.books)
   const [crossRefs, setCrossRefs] = useState<ResolvedCrossRef[]>([])
-  const [loading, setLoading] = useState(false)
+  const selectedKey = selectedVerse && selectedVerse.book_number > 0
+    ? `${selectedVerse.book_number}:${selectedVerse.chapter}:${selectedVerse.verse}:${activeTranslationId}` : ""
+  const [loading, setLoading] = useState(Boolean(selectedKey))
+  const [previousSelection, setPreviousSelection] = useState({ key: selectedKey, books })
+  if (previousSelection.key !== selectedKey || previousSelection.books !== books) {
+    setPreviousSelection({ key: selectedKey, books })
+    setCrossRefs([])
+    setLoading(Boolean(selectedKey))
+  }
 
   useEffect(() => {
     if (!selectedVerse || selectedVerse.book_number <= 0) {
-      setCrossRefs([])
       return
     }
 
     let cancelled = false
-    setLoading(true)
 
     ;(async () => {
       try {
@@ -163,7 +169,7 @@ export function CrossRefPanel() {
               verse: parsed.verse,
             })
             if (v) verseText = v.text
-          } catch {}
+          } catch { /* Keep the current view when the optional request fails. */ }
 
           resolved.push({
             ref,

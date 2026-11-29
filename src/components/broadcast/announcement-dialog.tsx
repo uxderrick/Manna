@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import {
   Drawer,
   DrawerContent,
@@ -33,7 +33,8 @@ const PRESETS = [
 type Mode = "ticker" | "slide"
 
 export function AnnouncementDialog() {
-  const { isOpen, editingItem, closeAnnouncement } = useAnnouncementDialogStore()
+  const { isOpen, editingItem, closeAnnouncement } =
+    useAnnouncementDialogStore()
   const { updateItem } = useServicePlan()
   const [text, setText] = useState("")
   const [duration, setDuration] = useState<number | null>(30)
@@ -41,23 +42,32 @@ export function AnnouncementDialog() {
 
   const isEditMode = editingItem !== null
 
-  useEffect(() => {
-    if (!isOpen) return
-    if (editingItem) {
-      const parsed = parsePlanItem(editingItem)
-      if (parsed?.type === "announcement") {
-        const t = parsed.title?.trim() ?? ""
-        const b = parsed.body?.trim() ?? ""
-        setText(b ? `${t}\n\n${b}` : t)
-        setMode(parsed.mode ?? "slide")
-        setDuration(parsed.duration ?? null)
+  const [previousForm, setPreviousForm] = useState({
+    isOpen: false,
+    editingItem: null as typeof editingItem,
+  })
+  if (
+    previousForm.isOpen !== isOpen ||
+    previousForm.editingItem !== editingItem
+  ) {
+    setPreviousForm({ isOpen, editingItem })
+    if (isOpen) {
+      if (editingItem) {
+        const parsed = parsePlanItem(editingItem)
+        if (parsed?.type === "announcement") {
+          const t = parsed.title?.trim() ?? ""
+          const b = parsed.body?.trim() ?? ""
+          setText(b ? `${t}\n\n${b}` : t)
+          setMode(parsed.mode ?? "slide")
+          setDuration(parsed.duration ?? null)
+        }
+      } else {
+        setText("")
+        setMode("ticker")
+        setDuration(30)
       }
-    } else {
-      setText("")
-      setMode("ticker")
-      setDuration(30)
     }
-  }, [isOpen, editingItem])
+  }
 
   async function handleSubmit() {
     if (!text.trim()) return

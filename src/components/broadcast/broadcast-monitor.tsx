@@ -45,24 +45,16 @@ export function BroadcastMonitor() {
   const activeTheme = themes.find((t) => t.id === activeThemeId) ?? themes[0]
 
   // Session timer
-  const [elapsed, setElapsed] = useState("00:00:00")
+  const [clock, setClock] = useState(Date.now)
   useEffect(() => {
-    if (!activeSession?.startedAt || activeSession.status !== "live") {
-      setElapsed("00:00:00")
-      return
-    }
-    const start = new Date(activeSession.startedAt).getTime()
-    const tick = () => {
-      const diff = Date.now() - start
-      const h = Math.floor(diff / 3600000).toString().padStart(2, "0")
-      const m = Math.floor((diff % 3600000) / 60000).toString().padStart(2, "0")
-      const s = Math.floor((diff % 60000) / 1000).toString().padStart(2, "0")
-      setElapsed(`${h}:${m}:${s}`)
-    }
-    tick()
-    const interval = setInterval(tick, 1000)
+    const interval = setInterval(() => setClock(Date.now()), 1000)
     return () => clearInterval(interval)
-  }, [activeSession?.startedAt, activeSession?.status])
+  }, [])
+  const elapsedMs = activeSession?.startedAt && activeSession.status === "live"
+    ? Math.max(0, clock - new Date(activeSession.startedAt).getTime()) : 0
+  const elapsed = [Math.floor(elapsedMs / 3600000), Math.floor(elapsedMs / 60000) % 60, Math.floor(elapsedMs / 1000) % 60]
+    .map(value => String(value).padStart(2, "0")).join(":")
+
 
   const parseRef = (ref: string) => {
     const match = ref.match(/^(.+?)\s+(\d+):(\d+)/)
@@ -430,7 +422,8 @@ function AnnouncementControl({
         <button
           onClick={() => {
             const b = useBroadcastStore.getState()
-            announcement.paused ? b.resumeAnnouncement() : b.pauseAnnouncement()
+            if (announcement.paused) b.resumeAnnouncement()
+            else b.pauseAnnouncement()
           }}
           className="rounded p-0.5 text-amber-400 hover:bg-amber-500/20"
           title={announcement.paused ? "Resume announcement" : "Pause announcement"}

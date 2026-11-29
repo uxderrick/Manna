@@ -44,10 +44,14 @@ export function SongDetailDrawer({
   const [aggressive, setAggressive] = useState(false)
   const undoSnapshot = useRef<{ songId: string; stanzas: SongStanza[]; chorus: SongStanza | null } | null>(null)
   const [canUndo, setCanUndo] = useState(false)
+  const [previousSongId, setPreviousSongId] = useState(songId)
+  if (previousSongId !== songId) {
+    setPreviousSongId(songId)
+    setCanUndo(false)
+  }
 
   useEffect(() => {
     undoSnapshot.current = null
-    setCanUndo(false)
   }, [songId])
 
   // If a drawer is open with a songId that no longer resolves (deleted

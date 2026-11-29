@@ -27,24 +27,26 @@ export function ServicePlanItemEditor({ item, onClose }: Props) {
   const [blankImageLabel, setBlankImageLabel] = useState("")
 
   useEffect(() => {
-    if (!item) return
-    const parsed = parsePlanItem(item)
-    // Announcements use the shared AnnouncementDialog — redirect there and
-    // close this editor immediately so we never render the legacy fields.
-    if (parsed?.type === "announcement") {
+    if (item && parsePlanItem(item)?.type === "announcement") {
       useAnnouncementDialogStore.getState().openAnnouncementForEdit(item)
       onClose()
-      return
     }
-    if (parsed?.type === "section") {
-      setLabel(parsed.label)
-    } else if (parsed?.type === "blank") {
-      setBlankShowLogo(parsed.showLogo)
-      setBlankImageUrl(parsed.imageUrl)
-      setBlankImageLabel(parsed.imageLabel ?? "")
+  }, [item, onClose])
+
+  const [previousItem, setPreviousItem] = useState<PlanItem | null>(null)
+  if (item !== previousItem) {
+    setPreviousItem(item)
+    if (item) {
+      const parsed = parsePlanItem(item)
+      if (parsed?.type === "section") setLabel(parsed.label)
+      else if (parsed?.type === "blank") {
+        setBlankShowLogo(parsed.showLogo)
+        setBlankImageUrl(parsed.imageUrl)
+        setBlankImageLabel(parsed.imageLabel ?? "")
+      }
+      setAutoAdvance(item.autoAdvanceSeconds?.toString() ?? "")
     }
-    setAutoAdvance(item.autoAdvanceSeconds?.toString() ?? "")
-  }, [item])
+  }
 
   if (!item) return null
   const parsed = parsePlanItem(item)

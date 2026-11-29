@@ -28,6 +28,11 @@ export function TranscriptPanel() {
   const sttProvider = useSettingsStore((s) => s.sttProvider)
   const recordAudio = useSettingsStore((s) => s.recordAudio)
   const [recordingPaused, setRecordingPaused] = useState(false)
+  const [previousTranscribing, setPreviousTranscribing] = useState(isTranscribing)
+  if (previousTranscribing !== isTranscribing) {
+    setPreviousTranscribing(isTranscribing)
+    if (!isTranscribing) setRecordingPaused(false)
+  }
   const scrollRef = useRef<HTMLDivElement>(null)
   // Auto-broadcast cooldown — prevents rapid flickering between verses.
   const lastAutoBroadcastAtRef = useRef(0)
@@ -35,10 +40,7 @@ export function TranscriptPanel() {
   // Keep the pause toggle in sync with the backend (e.g. after a reload while
   // recording was paused).
   useEffect(() => {
-    if (!isTranscribing) {
-      setRecordingPaused(false)
-      return
-    }
+    if (!isTranscribing) return
     invoke<boolean>("get_recording_paused").then(setRecordingPaused).catch(() => {})
   }, [isTranscribing])
 

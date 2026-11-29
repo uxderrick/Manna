@@ -196,12 +196,15 @@ export function SessionsPanel() {
   }, [])
 
   // Honor cross-component "view this session" signal (e.g. fired by End Session)
-  useEffect(() => {
-    if (!pendingView) return
+  const [consumedView, setConsumedView] = useState<typeof pendingView>(null)
+  if (pendingView && pendingView !== consumedView) {
+    setConsumedView(pendingView)
     setViewingSessionId(pendingView.id)
     setViewingSessionTitle(pendingView.title)
     setViewingSessionTab(pendingView.tab)
-    clearPendingView()
+  }
+  useEffect(() => {
+    if (pendingView) clearPendingView()
   }, [pendingView, clearPendingView])
 
   if (viewingSessionId) {
@@ -240,7 +243,7 @@ export function SessionsPanel() {
                 try {
                   await invoke("update_session_title", { id: session.id, title: newTitle })
                   loadSessions()
-                } catch {}
+                } catch { /* Keep the current view when the optional request fails. */ }
               }}
               onContextMenu={(e) => {
                 e.preventDefault()

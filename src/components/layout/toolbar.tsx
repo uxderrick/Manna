@@ -20,8 +20,8 @@ import { MicIcon, MicOffIcon, Loader2Icon, HomeIcon } from "lucide-react"
 /*  Elapsed timer                                                             */
 /* -------------------------------------------------------------------------- */
 
-function formatElapsed(startMs: number): string {
-  const elapsedSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000))
+function formatElapsed(startMs: number, now: number): string {
+  const elapsedSec = Math.max(0, Math.floor((now - startMs) / 1000))
   const h = Math.floor(elapsedSec / 3600)
   const m = Math.floor((elapsedSec % 3600) / 60)
   const s = elapsedSec % 60
@@ -29,15 +29,12 @@ function formatElapsed(startMs: number): string {
 }
 
 function ElapsedTimer({ startMs }: { startMs: number }) {
-  const [elapsed, setElapsed] = useState(() => formatElapsed(startMs))
-
+  const [clock, setClock] = useState(Date.now)
   useEffect(() => {
-    setElapsed(formatElapsed(startMs))
-    const interval = setInterval(() => {
-      setElapsed(formatElapsed(startMs))
-    }, 1000)
+    const interval = setInterval(() => setClock(Date.now()), 1000)
     return () => clearInterval(interval)
-  }, [startMs])
+  }, [])
+  const elapsed = formatElapsed(startMs, clock)
 
   return (
     <span className="font-mono text-xs tabular-nums text-muted-foreground">

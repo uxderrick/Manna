@@ -639,9 +639,9 @@ export function computeVerseLayoutMetrics(
   )
 
   const pad = layout.padding
-  let textRectX = pos.x + pad.left
+  const textRectX = pos.x + pad.left
   let textRectY = pos.y + pad.top
-  let textRectW = textAreaW - pad.left - pad.right
+  const textRectW = textAreaW - pad.left - pad.right
   let textRectH = textAreaH - pad.top - pad.bottom
 
   // Reserve space taken by the logo so verse/reference don't overlap it.

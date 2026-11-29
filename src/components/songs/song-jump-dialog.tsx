@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import { Dialog, DialogContent } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { searchSongs } from "@/lib/song-search"
@@ -15,9 +15,11 @@ export function SongJumpDialog({
   const jumpLive = useQueueStore((s) => s.jumpLiveSong)
   const [query, setQuery] = useState("")
 
-  useEffect(() => {
+  const [previousOpen, setPreviousOpen] = useState(open)
+  if (previousOpen !== open) {
+    setPreviousOpen(open)
     if (!open) setQuery("")
-  }, [open])
+  }
 
   const hits = useMemo(() => searchSongs(songs, query).slice(0, 8), [songs, query])
 

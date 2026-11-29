@@ -122,14 +122,16 @@ export function Workspace() {
   }, [])
 
   // Auto-open transcript when service starts
-  useEffect(() => {
-    if (isTranscribing) {
-      setTranscriptCollapsed(false)
-    }
-  }, [isTranscribing])
+  const [previousTranscribing, setPreviousTranscribing] = useState(false)
+  if (previousTranscribing !== isTranscribing) {
+    setPreviousTranscribing(isTranscribing)
+    if (isTranscribing) setTranscriptCollapsed(false)
+  }
 
   const commands = useMemo(
     () =>
+      // The registry only stores these callbacks; it never invokes them during render.
+      // eslint-disable-next-line react-hooks/refs
       createCommands({
         newSession: () => {
           usePanelTabsStore.getState().setTab("left", "sessions")
