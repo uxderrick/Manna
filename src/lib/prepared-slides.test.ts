@@ -63,3 +63,30 @@ it("invalidates frames that borrowed a loop before its live decoder is released"
   expect(cache.take(slide("b"))).toBe(owned)
   expect(owned.dispose).not.toHaveBeenCalled()
 })
+
+it("prewarms a detection without evicting the selected preview", async () => {
+  const cache = new PreparedSlides(async () => frame())
+  const selected = await cache.prepare(slide("selected"))
+  await cache.prepare(slide("older"), true)
+  const latest = await cache.prepare(slide("latest"), true)
+  expect(cache.take(slide("older"))).toBeNull()
+  expect(cache.take(slide("selected"))).toBe(selected)
+  expect(cache.take(slide("latest"))).toBe(latest)
+  cache.clear()
+})
+it("promotes a pending detection preparation instead of restarting it on selection", async () => {
+  let finish!: (value: PreparedFrame) => void
+  const ready = frame()
+  const cache = new PreparedSlides(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      })
+  )
+  const warm = cache.prepare(slide("detected"), true)
+  const selected = cache.prepare(slide("detected"))
+  finish(ready)
+  expect(await selected).toBe(await warm)
+  expect(cache.take(slide("detected"))).toBe(ready)
+  cache.clear()
+})

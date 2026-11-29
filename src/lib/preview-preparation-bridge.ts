@@ -9,6 +9,9 @@ import { backgroundContext, withLiveBackground } from "./live-backgrounds"
 import { frameKey, type BroadcastPayload } from "./broadcast-frame"
 import { installPreparedTake, PreviewPreparation } from "./preview-preparation"
 
+import type { VerseRenderData } from "@/types"
+import { startDetectionPreparation } from "./detection-preparation"
+
 type Acknowledgement = {
   requestId: string
   outputId: string
@@ -16,9 +19,9 @@ type Acknowledgement = {
   error?: string
 }
 
-function previewFrames(): Record<string, BroadcastPayload> | null {
+function previewFrames(verse: VerseRenderData | null = useBroadcastStore.getState().previewVerse): Record<string, BroadcastPayload> | null {
   const s = useBroadcastStore.getState()
-  if (!s.previewVerse) return null
+  if (!verse) return null
   return Object.fromEntries(
     ["main", "alt"].map((output) => {
       const themeId = output === "main" ? s.activeThemeId : s.altActiveThemeId
@@ -29,9 +32,9 @@ function previewFrames(): Record<string, BroadcastPayload> | null {
         {
           theme: withLiveBackground(
             theme,
-            s.backgrounds[backgroundContext(s.previewVerse)]
+            s.backgrounds[backgroundContext(verse)]
           ),
-          verse: s.previewVerse,
+          verse,
         },
       ]
     })
@@ -62,6 +65,7 @@ export function startPreviewPreparation(): () => void {
   let selected = ""
   let live = liveKey()
   const unlisteners: UnlistenFn[] = []
+  let detectionPreparation: ReturnType<typeof startDetectionPreparation> | undefined
   const coordinator = new PreviewPreparation((state) => {
     if (stopped) return
     if (state.phase !== "preparing") clearTimeout(timer)
@@ -94,12 +98,14 @@ export function startPreviewPreparation(): () => void {
     coordinator.stage(id, frames ? ["main", "output-discovery"] : [])
     if (!frames) return
     deadline(id)
+    const discoveryStarted = performance.now()
     void Promise.all([
       invoke("ensure_broadcast_window", { outputId: "main" }),
       invoke<boolean>("is_broadcast_open", { outputId: "alt" }),
     ])
       .then(([, alt]) => {
         if (stopped || coordinator.state.requestId !== id) return
+        logDetectionTiming(frames?.main.verse?.timing, "preparation_discovery", { elapsed_ms: performance.now() - discoveryStarted, request_id: id })
         if (alt) {
           outputs.push("alt")
           coordinator.requireOutput("alt")
@@ -132,6 +138,7 @@ export function startPreviewPreparation(): () => void {
             const output = payload?.outputId ?? "main"
             if (output !== "main" && output !== "alt") return
             useBroadcastStore.getState().syncBroadcastOutputFor(output)
+            detectionPreparation?.refresh()
             if (!frames) return
             if (!outputs.includes(output)) outputs.push(output)
             coordinator.requireOutput(output)
@@ -163,10 +170,31 @@ export function startPreviewPreparation(): () => void {
     )
     if (stopped) return
     stage()
+    // Window creation and WebView startup must not wait for the first Go Live click.
+    if (!frames) {
+      void invoke("ensure_broadcast_window", { outputId: "main" }).catch(error =>
+        console.warn("[broadcast-preparation] hidden output startup failed", error)
+      )
+    }
+    detectionPreparation = startDetectionPreparation(
+      verse => previewFrames(verse)!,
+      (candidates, current) => {
+        void Promise.all([
+          invoke("ensure_broadcast_window", { outputId: "main" }),
+          invoke<boolean>("is_broadcast_open", { outputId: "alt" }),
+        ]).then(([, alt]) => {
+          if (!current()) return
+          return Promise.all((alt ? ["main", "alt"] : ["main"]).map(outputId =>
+            emit(`broadcast:prewarm:${outputId}`, { data: candidates[outputId] })
+          ))
+        }).catch(() => { /* Speculative failure must not interrupt Preview or live. */ })
+      }
+    )
     installPreparedTake((commit) => {
       const key = selected
       const id = coordinator.state.requestId
       const requestedLive = liveKey()
+      const checksStarted = performance.now()
       // A closed/reloaded output cannot inherit the old Ready status.
       void Promise.all(
         ["main", "alt"].map((outputId) =>
@@ -174,6 +202,7 @@ export function startPreviewPreparation(): () => void {
         )
       )
         .then(([main, alt]) => {
+          logDetectionTiming(frames?.main.verse?.timing, "take_window_checks", { elapsed_ms: performance.now() - checksStarted, request_id: id })
           if (
             stopped ||
             key !== selectionKey() ||
@@ -213,6 +242,7 @@ export function startPreviewPreparation(): () => void {
     stopped = true
     clearTimeout(timer)
     unsubscribe()
+    detectionPreparation?.stop()
     unlisteners.forEach((fn) => fn())
     installPreparedTake(null)
     usePreparationStore.setState({

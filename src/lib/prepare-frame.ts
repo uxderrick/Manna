@@ -109,8 +109,15 @@ function loadVideo(
 export async function prepareFrame(
   data: BroadcastPayload,
   parentSignal: AbortSignal,
-  liveVideo: (url: string) => HTMLVideoElement | null = () => null
+  liveVideo: (url: string) => HTMLVideoElement | null = () => null,
+  report: (phase: string, elapsedMs: number) => void = () => {}
 ): Promise<PreparedFrame> {
+  const started = performance.now()
+  const timed = async <T>(phase: string, promise: Promise<T>): Promise<T> => {
+    const start = performance.now()
+    try { return await promise }
+    finally { report(phase, performance.now() - start) }
+  }
   const { width, height } = data.theme.resolution
   if (
     !Number.isFinite(width) ||
@@ -218,15 +225,15 @@ export async function prepareFrame(
       )
     }
     await Promise.all([
-      waitFor(Promise.all(fonts), signal),
+      timed("fonts", waitFor(Promise.all(fonts), signal)),
       ...[...urls]
         .filter(Boolean)
-        .map(async (url) => images.set(url, await image(url, signal))),
+        .map(async (url) => images.set(url, await timed("image", image(url, signal)))),
       (async () => {
         if (!url) return
         video = liveVideo(url)
         if (!video || video.readyState < 2) {
-          video = await loadVideo(url, signal)
+          video = await timed("video", loadVideo(url, signal))
           owned = true
           if (signal.aborted) {
             video.pause()
@@ -242,10 +249,11 @@ export async function prepareFrame(
     if (signal.aborted) throw signal.reason
     // The live loop may have been replaced while fonts or images were loading.
     if (url && video && !owned && (video as HTMLVideoElement).readyState < 2) {
-      video = await loadVideo(url, signal)
+      video = await timed("video", loadVideo(url, signal))
       frame.video = video
       frame.ownedVideo = true
     }
+    const renderStarted = performance.now()
     renderSlideFrame(ctx, data, width, height, images, video)
     if (url) {
       if (!data.fullscreenImage && !data.blankLogo && data.verse) {
@@ -281,12 +289,14 @@ export async function prepareFrame(
         if (overlay) context.drawImage(overlay, 0, 0)
       }
     }
+    report("render", performance.now() - renderStarted)
     return frame
   } catch (error) {
     controller.abort(error)
     frame.dispose()
     throw error
   } finally {
+    report("total", performance.now() - started)
     parentSignal.removeEventListener("abort", abort)
   }
 }

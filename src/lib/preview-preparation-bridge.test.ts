@@ -21,10 +21,15 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
   WebviewWindow: { getByLabel: async () => ({ isVisible: visible }) },
 }))
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }))
+import { useDetectionStore } from "@/stores/detection-store"
+import { useBibleStore } from "@/stores/bible-store"
 import { startPreviewPreparation } from "./preview-preparation-bridge"
 import { useBroadcastStore } from "@/stores/broadcast-store"
 import { usePreparationStore } from "@/stores/preparation-store"
 import { BUILTIN_THEMES } from "./builtin-themes"
+import { PreparedSlides, type PreparedFrame } from "./prepared-slides"
+import type { BroadcastPayload } from "./broadcast-frame"
+import type { DetectionResult } from "@/types"
 const old = { reference: "Psalm 1:1", segments: [{ text: "Old live" }] }
 const next = { reference: "Psalm 1:2", segments: [{ text: "Next preview" }] }
 const flush = async () => {
@@ -34,7 +39,9 @@ let cleanup = () => {}
 let alt = false
 beforeEach(() => {
   vi.useFakeTimers()
-  emit.mockClear()
+  emit.mockReset()
+  emit.mockResolvedValue(undefined)
+  useDetectionStore.setState({ detections: [] })
   invoke.mockReset()
   visible.mockResolvedValue(true)
   alt = false
@@ -131,13 +138,11 @@ it("invalidates Ready for theme, background, and translation changes; ignores ol
   await flush()
   expect(usePreparationStore.getState().phase).toBe("preparing")
   ack()
-  useBroadcastStore
-    .getState()
-    .setPreviewVerse({
-      ...next,
-      reference: "Psalm 1:2 (NIV)",
-      segments: [{ text: "Changed translation" }],
-    })
+  useBroadcastStore.getState().setPreviewVerse({
+    ...next,
+    reference: "Psalm 1:2 (NIV)",
+    segments: [{ text: "Changed translation" }],
+  })
   await flush()
   expect(usePreparationStore.getState().phase).toBe("preparing")
 })
@@ -210,4 +215,124 @@ it("shows a hidden prepared HDMI window on take but leaves NDI-only windows hidd
   expect(
     invoke.mock.calls.some(([name]) => name === "open_broadcast_window")
   ).toBe(false)
+})
+
+const kjv = {
+  id: 1,
+  title: "King James Version",
+  abbreviation: "KJV",
+  language: "English",
+  is_copyrighted: false,
+  is_downloaded: true,
+}
+const detected = (
+  overrides: Partial<DetectionResult> = {}
+): DetectionResult => ({
+  verse_ref: "John 3:3",
+  book_number: 43,
+  book_name: "John",
+  chapter: 3,
+  verse: 3,
+  verse_text: "Except a man be born again.",
+  translation_id: 1,
+  confidence: 1,
+  source: "direct",
+  auto_queued: false,
+  transcript_snippet: "John three three",
+  ...overrides,
+})
+
+it("prepares a new detection before selection without changing preview or live content", async () => {
+  useBibleStore.setState({ translations: [kjv] })
+  cleanup = startPreviewPreparation()
+  await flush()
+  ack()
+  useDetectionStore.getState().addDetection(detected())
+  await flush()
+  const warm = emit.mock.calls.find(
+    ([name]) => name === "broadcast:prewarm:main"
+  )?.[1]
+  expect(warm?.data.verse).toEqual({
+    reference: "John 3:3 (KJV)",
+    segments: [{ text: "Except a man be born again.", verseNumber: 3 }],
+  })
+  expect(useBroadcastStore.getState().previewVerse).toBe(next)
+  expect(useBroadcastStore.getState().liveVerse).toBe(old)
+  expect(usePreparationStore.getState().phase).toBe("ready")
+})
+it("does not prewarm a detection without usable text or a known translation", async () => {
+  cleanup = startPreviewPreparation()
+  await flush()
+  emit.mockClear()
+  useDetectionStore
+    .getState()
+    .setDetections([detected({ verse_text: "", translation_id: undefined })])
+  await flush()
+  expect(
+    emit.mock.calls.filter(([name]) => name.startsWith("broadcast:prewarm:"))
+  ).toHaveLength(0)
+})
+it("resends detection preparation after a projector reload even without a preview", async () => {
+  useBibleStore.setState({ translations: [kjv] })
+  useBroadcastStore.setState({ previewVerse: null })
+  useDetectionStore.setState({
+    detections: [detected({ verse_text: "Born again." })],
+  })
+  cleanup = startPreviewPreparation()
+  await flush()
+  emit.mockClear()
+  handlers.get("broadcast:output-ready")!({ payload: { outputId: "main" } })
+  await flush()
+  expect(
+    emit.mock.calls.some(([name]) => name === "broadcast:prewarm:main")
+  ).toBe(true)
+})
+
+it("moves a 326 ms cold preparation before the operator click and reuses it on take", async () => {
+  useBibleStore.setState({ translations: [kjv] })
+  useBroadcastStore.setState({ previewVerse: null })
+  const readyFrame = { dispose: () => {} } as PreparedFrame
+  const cache = new PreparedSlides(
+    () =>
+      new Promise((resolve) => {
+        setTimeout(() => resolve(readyFrame), 326)
+      })
+  )
+  let candidate: BroadcastPayload | undefined
+  emit.mockImplementation(async (name, payload) => {
+    if (name === "broadcast:prewarm:main") {
+      candidate = payload.data
+      await cache.prepare(payload.data, true)
+    } else if (name === "broadcast:prepare:main") {
+      await cache.prepare(payload.data)
+      ack("main", "ready", payload.requestId)
+    }
+  })
+  cleanup = startPreviewPreparation()
+  await flush()
+  useDetectionStore.getState().setDetections([detected()])
+  await flush()
+  await vi.advanceTimersByTimeAsync(326)
+  const clickedAt = Date.now()
+  useBroadcastStore.getState().setPreviewVerse(candidate!.verse)
+  useBroadcastStore.getState().goLive()
+  await flush()
+  expect(useBroadcastStore.getState().liveVerse?.reference).toBe(
+    "John 3:3 (KJV)"
+  )
+  expect(Date.now() - clickedAt).toBe(0)
+  expect(cache.take(candidate!)).toBe(readyFrame)
+  cache.clear()
+})
+it("opens the hidden renderer at startup before there is a preview or detection", async () => {
+  useBroadcastStore.setState({ previewVerse: null })
+  cleanup = startPreviewPreparation()
+  await flush()
+  expect(invoke).toHaveBeenCalledWith("ensure_broadcast_window", {
+    outputId: "main",
+  })
+  expect(
+    invoke.mock.calls.some(([name]) => name === "open_broadcast_window")
+  ).toBe(false)
+  expect(useBroadcastStore.getState().liveVerse).toBe(old)
 })

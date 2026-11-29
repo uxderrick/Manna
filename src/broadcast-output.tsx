@@ -482,12 +482,23 @@ export function BroadcastCanvas() {
     let disposed = false
     let liveGeneration = 0
     const cache = new PreparedSlides((data, signal) => prepareFrame(data, signal, url =>
-      url === videoUrlRef.current ? videoLoopRef.current?.video ?? null : null))
+      url === videoUrlRef.current ? videoLoopRef.current?.video ?? null : null,
+      (phase, elapsedMs) => logDetectionTiming(data.verse?.timing, "frame_preparation", { output: OUTPUT_ID, phase, elapsed_ms: elapsedMs })))
     cacheRef.current = cache
+    const unlistenPrewarm = currentWindow.listen<{ data: BroadcastPayload }>(`broadcast:prewarm:${OUTPUT_ID}`, event => {
+      if (disposed) return
+      const { data } = event.payload
+      const started = performance.now()
+      void cache.prepare(data, true).then(() => {
+        logDetectionTiming(data.verse?.timing, "detection_prepared", { output: OUTPUT_ID, elapsed_ms: performance.now() - started })
+      }).catch(() => {})
+    })
     const unlistenPrepare = currentWindow.listen<{ requestId: string; data: BroadcastPayload }>(`broadcast:prepare:${OUTPUT_ID}`, event => {
       if (disposed) return
       const { requestId, data } = event.payload
+      const started = performance.now()
       void cache.prepare(data).then(() => {
+        logDetectionTiming(data.verse?.timing, "preparation_ack", { output: OUTPUT_ID, request_id: requestId, elapsed_ms: performance.now() - started })
         if (!disposed) return emit("broadcast:prepared", { requestId, outputId: OUTPUT_ID, status: "ready" })
       }, error => {
         if (!disposed) return emit("broadcast:prepared", { requestId, outputId: OUTPUT_ID, status: "error", error: String(error instanceof Error ? error.message : error) })
@@ -612,7 +623,7 @@ export function BroadcastCanvas() {
         // Command may not exist yet
       })
 
-    void Promise.all([unlisten, unlistenPrepare, unlistenPreload, unlistenAnnouncement, unlistenNdiConfig]).then(() => { if (!disposed) return currentWindow.emitTo("main", "broadcast:output-ready", { outputId: OUTPUT_ID }) }).then(() => {
+    void Promise.all([unlisten, unlistenPrepare, unlistenPrewarm, unlistenPreload, unlistenAnnouncement, unlistenNdiConfig]).then(() => { if (!disposed) return currentWindow.emitTo("main", "broadcast:output-ready", { outputId: OUTPUT_ID }) }).then(() => {
       logDebug("Sent broadcast:output-ready")
     }).catch(() => {
       console.warn("[broadcast-output] failed to send output-ready event")
@@ -632,6 +643,7 @@ export function BroadcastCanvas() {
       unlisten.then((fn) => fn())
       unlistenPreload.then((fn) => fn())
       unlistenPrepare.then((fn) => fn())
+      unlistenPrewarm.then((fn) => fn())
       unlistenAnnouncement.then((fn) => fn())
       unlistenNdiConfig.then((fn) => fn())
       if (announcementTimerRef.current !== null) {

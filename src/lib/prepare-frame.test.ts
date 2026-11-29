@@ -197,3 +197,33 @@ it("replaces a borrowed decoder if the live loop stops while fonts are loading",
   expect(frame.ownedVideo).toBe(true)
   frame.dispose()
 })
+
+it("reports the asset wait separately from rendering for a cold slide", async () => {
+  const slide = data()
+  slide.verse!.timing = {
+    trace_id: "cold:1",
+    stream_id: 1,
+    received_unix_ms: 0,
+  }
+  let finishFonts!: (fonts: FontFace[]) => void
+  fontLoad.mockReturnValue(
+    new Promise<FontFace[]>((resolve) => {
+      finishFonts = resolve
+    })
+  )
+  const report = vi.fn()
+  const ready = prepareFrame(
+    slide,
+    new AbortController().signal,
+    () => null,
+    report
+  )
+  await flush()
+  expect(report).not.toHaveBeenCalledWith("fonts", expect.any(Number))
+  finishFonts([])
+  const frame = await ready
+  expect(report).toHaveBeenCalledWith("fonts", expect.any(Number))
+  expect(report).toHaveBeenCalledWith("render", expect.any(Number))
+  expect(report).toHaveBeenCalledWith("total", expect.any(Number))
+  frame.dispose()
+})

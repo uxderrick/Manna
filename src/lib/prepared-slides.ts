@@ -20,15 +20,17 @@ interface Entry {
 /** Two staged frames per output; a taken frame is owned by the live renderer. */
 export class PreparedSlides {
   private entries = new Map<string, Entry>()
+  private selectedKey = ""
   private build: Builder
   private timeout: number
   constructor(build: Builder, timeout = 12_000) {
     this.build = build
     this.timeout = timeout
   }
-  prepare(data: BroadcastPayload): Promise<PreparedFrame> {
+  prepare(data: BroadcastPayload, speculative = false): Promise<PreparedFrame> {
     const key = frameKey(data),
       existing = this.entries.get(key)
+    if (!speculative) this.selectedKey = key
     if (existing) return existing.promise
     const controller = new AbortController()
     const entry = { controller } as Entry
@@ -61,7 +63,11 @@ export class PreparedSlides {
       })
       .finally(() => clearTimeout(timer))
     this.entries.set(key, entry)
-    while (this.entries.size > 2) this.remove(this.entries.keys().next().value!)
+    while (this.entries.size > 2) {
+      const obsolete = [...this.entries.keys()].find(entryKey => entryKey !== this.selectedKey && entryKey !== key)
+      if (obsolete) this.remove(obsolete)
+      else break
+    }
     return entry.promise
   }
   take(data: BroadcastPayload): PreparedFrame | null {
