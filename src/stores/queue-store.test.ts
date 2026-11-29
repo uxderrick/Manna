@@ -195,3 +195,20 @@ describe("queue active item identity", () => {
     expect(useQueueStore.getState().activeIndex).toBe(3)
   })
 })
+
+it("keeps video metadata when a loop is queued", () => {
+  useQueueStore.setState({ items: [], activeIndex: null })
+  useQueueStore.getState().enqueueImage({
+    url: "/candle.mp4", label: "Candlelight", thumbnailUrl: "/candle.jpg",
+    mediaType: "video", provider: "library",
+  })
+  expect(useQueueStore.getState().items[0]).toMatchObject({
+    kind: "image", url: "/candle.mp4", mediaType: "video", thumbnailUrl: "/candle.jpg",
+  })
+})
+
+it("retains YouTube link metadata in the queue without downloading a file", () => {
+  useQueueStore.setState({items:[],activeIndex:null})
+  useQueueStore.getState().enqueueImage({url:"https://www.youtube.com/watch?v=M7lc1UVf-VE",label:"Worship",mediaType:"youtube",provider:"youtube"})
+  expect(useQueueStore.getState().items[0]).toMatchObject({kind:"image",mediaType:"youtube",provider:"youtube",url:"https://www.youtube.com/watch?v=M7lc1UVf-VE"})
+})

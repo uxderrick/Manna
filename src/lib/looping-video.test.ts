@@ -150,3 +150,12 @@ it("redraws when WebKit exposes decoded-frame callbacks but does not deliver the
   expect(paint).toHaveBeenCalledOnce()
   loop.stop()
 })
+
+it("adopts the decoded Preview video without resetting its source or loading it again", () => {
+  video.src = "prepared.mp4"
+  const loop = startLoopingVideo("prepared.mp4", vi.fn(), undefined, video as unknown as HTMLVideoElement)
+  expect(loop.video).toBe(video)
+  expect(video.load).not.toHaveBeenCalled()
+  expect(video.play).toHaveBeenCalledOnce()
+  loop.stop()
+})

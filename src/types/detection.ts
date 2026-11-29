@@ -1,4 +1,5 @@
 export interface DetectionResult {
+  timing?: import("@/lib/detection-timing").DetectionTiming
   verse_ref: string
   /** Translation verified for this display text; absent on older native payloads. */
   translation_id?: number

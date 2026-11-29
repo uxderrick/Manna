@@ -18,8 +18,10 @@ static LAST_SEMANTIC_EMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 pub(super) fn run_semantic_detection(
     app: &AppHandle,
     transcript: &str,
+    timing: &rhema_stt::timing::TranscriptTiming,
     active: &std::sync::atomic::AtomicBool,
 ) {
+    timing.log("semantic_started");
     // Char-safe truncation — raw byte slice panics on multi-byte UTF-8.
     let preview: String = transcript.chars().take(80).collect();
     log::info!("[DET-SEMANTIC] Running on: {preview:?}");
@@ -27,6 +29,7 @@ pub(super) fn run_semantic_detection(
     // Skip short phrases — too many false positives from casual speech
     let word_count = transcript.split_whitespace().count();
     if word_count < SEMANTIC_MIN_WORDS {
+        timing.log("semantic_short_phrase");
         log::info!("[DET-SEMANTIC] Skipped: only {word_count} words (min {SEMANTIC_MIN_WORDS})");
         return;
     }
@@ -38,6 +41,7 @@ pub(super) fn run_semantic_detection(
         .as_millis() as u64;
     let last = LAST_SEMANTIC_EMIT.load(std::sync::atomic::Ordering::Relaxed);
     if now_ms.saturating_sub(last) < SEMANTIC_COOLDOWN_MS {
+        timing.log("semantic_cooldown");
         log::info!("[DET-SEMANTIC] Cooldown active, skipping");
         return;
     }
@@ -52,9 +56,11 @@ pub(super) fn run_semantic_detection(
     let wait_started = std::time::Instant::now();
     let mut detections = match pipeline.lock() {
         Ok(mut pipeline) => {
+            timing.log("semantic_lock_acquired");
             let wait_ms = wait_started.elapsed().as_millis();
             let search_started = std::time::Instant::now();
             let results = pipeline.process_semantic(transcript);
+            timing.log("semantic_search_done");
             log::info!(
                 "[DET-SEMANTIC] timing: wait_ms={wait_ms}, search_ms={}, results={}",
                 search_started.elapsed().as_millis(),
@@ -110,12 +116,13 @@ pub(super) fn run_semantic_detection(
 
     // Only emit top 3 results above 60% confidence
     // Higher threshold reduces false positives from casual speech
-    let results: Vec<crate::commands::detection::DetectionResult> = detections
+    let mut results: Vec<crate::commands::detection::DetectionResult> = detections
         .iter()
         .take(3)
         .filter(|m| m.detection.confidence >= 0.60)
         .map(|m| crate::commands::detection::to_result(&app_state, m))
         .collect();
+    super::stamp_detections(&mut results, timing);
     for r in &results {
         log::info!(
             "[DET-SEMANTIC] Emitting: {} ({:.0}% {})",

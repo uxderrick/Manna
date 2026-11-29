@@ -13,6 +13,8 @@ use serde::Serialize;
 /// Serializable detection result for the frontend
 #[derive(Clone, Serialize)]
 pub struct DetectionResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing: Option<rhema_stt::timing::TranscriptTiming>,
     pub verse_ref: String,
     pub verse_text: String,
     pub book_name: String,
@@ -129,6 +131,7 @@ pub fn to_result(state: &AppState, merged: &MergedDetection) -> DetectionResult 
         };
 
     DetectionResult {
+        timing: None,
         verse_ref: reference,
         verse_text,
         book_name,

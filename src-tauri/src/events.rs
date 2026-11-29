@@ -15,6 +15,8 @@ pub struct AudioLevelPayload {
 
 #[derive(Clone, serde::Serialize)]
 pub struct TranscriptPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing: Option<rhema_stt::timing::TranscriptTiming>,
     pub text: String,
     pub is_final: bool,
     pub confidence: f64,

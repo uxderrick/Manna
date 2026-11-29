@@ -5,6 +5,7 @@ use cpal::{SampleFormat, Stream, StreamConfig};
 use crossbeam_channel::{Receiver, Sender};
 
 use crate::error::AudioError;
+use crate::resampler::StreamingResampler;
 use crate::types::{AudioConfig, AudioFrame};
 
 /// Holds a live audio capture stream.
@@ -98,6 +99,13 @@ pub fn start(config: AudioConfig, sender: Sender<AudioFrame>) -> Result<AudioCap
 
     let target_sample_rate: u32 = 16_000;
     let gain = config.gain;
+    if source_channels == 0 {
+        return Err(AudioError::StreamError(
+            "Audio input has no channels".into(),
+        ));
+    }
+    let resampler = StreamingResampler::new(source_sample_rate, target_sample_rate)?;
+    log::info!("[AUDIO] Resolved input: device={:?}, source_rate={source_sample_rate}, channels={source_channels}, target_rate={target_sample_rate}", device.name().unwrap_or_default());
 
     let stream_config: StreamConfig = supported_config.into();
 
@@ -107,17 +115,11 @@ pub fn start(config: AudioConfig, sender: Sender<AudioFrame>) -> Result<AudioCap
     let stream = match sample_format {
         SampleFormat::I16 => {
             let sender = sender.clone();
+            let mut resampler = resampler;
             device.build_input_stream(
                 &stream_config,
                 move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                    process_and_send(
-                        data,
-                        source_channels,
-                        source_sample_rate,
-                        target_sample_rate,
-                        gain,
-                        &sender,
-                    );
+                    process_and_send(data, source_channels, gain, &sender, &mut resampler);
                 },
                 err_fn,
                 None,
@@ -125,6 +127,7 @@ pub fn start(config: AudioConfig, sender: Sender<AudioFrame>) -> Result<AudioCap
         }
         SampleFormat::F32 => {
             let sender = sender.clone();
+            let mut resampler = resampler;
             device.build_input_stream(
                 &stream_config,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
@@ -140,14 +143,7 @@ pub fn start(config: AudioConfig, sender: Sender<AudioFrame>) -> Result<AudioCap
                             (clamped * f32::from(i16::MAX)) as i16
                         })
                         .collect();
-                    process_and_send(
-                        &i16_data,
-                        source_channels,
-                        source_sample_rate,
-                        target_sample_rate,
-                        gain,
-                        &sender,
-                    );
+                    process_and_send(&i16_data, source_channels, gain, &sender, &mut resampler);
                 },
                 err_fn,
                 None,
@@ -155,6 +151,7 @@ pub fn start(config: AudioConfig, sender: Sender<AudioFrame>) -> Result<AudioCap
         }
         SampleFormat::U16 => {
             let sender = sender.clone();
+            let mut resampler = resampler;
             device.build_input_stream(
                 &stream_config,
                 move |data: &[u16], _: &cpal::InputCallbackInfo| {
@@ -167,14 +164,7 @@ pub fn start(config: AudioConfig, sender: Sender<AudioFrame>) -> Result<AudioCap
                         .iter()
                         .map(|&s| (i32::from(s) - 32768) as i16)
                         .collect();
-                    process_and_send(
-                        &i16_data,
-                        source_channels,
-                        source_sample_rate,
-                        target_sample_rate,
-                        gain,
-                        &sender,
-                    );
+                    process_and_send(&i16_data, source_channels, gain, &sender, &mut resampler);
                 },
                 err_fn,
                 None,
@@ -213,10 +203,9 @@ fn stream_error_handler(
 fn process_and_send(
     samples: &[i16],
     source_channels: usize,
-    source_rate: u32,
-    target_rate: u32,
     gain: f32,
     sender: &Sender<AudioFrame>,
+    resampler: &mut StreamingResampler,
 ) {
     if samples.is_empty() {
         return;
@@ -241,11 +230,10 @@ fn process_and_send(
         .collect();
 
     // Step 3: Resample to target rate (simple linear interpolation)
-    let resampled = if source_rate == target_rate {
-        gained
-    } else {
-        resample(&gained, source_rate, target_rate)
-    };
+    let output_pcm = resampler.process(gained);
+    if output_pcm.is_empty() {
+        return;
+    }
 
     let timestamp_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -253,50 +241,12 @@ fn process_and_send(
         .as_millis() as u64;
 
     let frame = AudioFrame {
-        samples: resampled,
+        samples: output_pcm,
         timestamp_ms,
     };
 
     // Best-effort send; if the receiver is gone, just drop the frame.
     let _ = sender.try_send(frame);
-}
-
-/// Simple linear-interpolation resampler.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "resampling math intentionally truncates to i16/usize"
-)]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "sample indices and rates fit comfortably in f64"
-)]
-#[expect(clippy::cast_sign_loss, reason = "output_len is always non-negative")]
-fn resample(input: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16> {
-    if input.is_empty() {
-        return Vec::new();
-    }
-
-    let ratio = f64::from(from_rate) / f64::from(to_rate);
-    let output_len = ((input.len() as f64) / ratio).ceil() as usize;
-    let mut output = Vec::with_capacity(output_len);
-
-    for i in 0..output_len {
-        let src_pos = i as f64 * ratio;
-        let idx = src_pos as usize;
-        let frac = src_pos - idx as f64;
-
-        let sample = if idx + 1 < input.len() {
-            let a = f64::from(input[idx]);
-            let b = f64::from(input[idx + 1]);
-            (a + (b - a) * frac) as i16
-        } else {
-            input[input.len() - 1]
-        };
-
-        output.push(sample);
-    }
-
-    output
 }
 
 #[cfg(test)]
@@ -319,21 +269,59 @@ mod recovery_tests {
     #[test]
     fn captured_speech_and_silence_reach_the_pipeline_as_mono_16khz_frames() {
         let (tx, rx) = crossbeam_channel::bounded(8);
+        let mut resampler = StreamingResampler::new(48000, 16000).unwrap();
         let stereo_speech: Vec<i16> = (0..960)
             .flat_map(|i| {
                 let sample = if i % 32 < 16 { 4000 } else { -4000 };
                 [sample, sample]
             })
             .collect();
-        process_and_send(&stereo_speech, 2, 48000, 16000, 1.5, &tx);
+        process_and_send(&stereo_speech, 2, 1.5, &tx, &mut resampler);
         let voiced = rx.recv().unwrap();
         assert_eq!(voiced.samples.len(), 320);
         assert!(crate::meter::compute_level(&voiced.samples).rms > 0.1);
-        process_and_send(&vec![0; 1920], 2, 48000, 16000, 1.5, &tx);
+        process_and_send(&vec![0; 1920], 2, 1.5, &tx, &mut resampler);
         let silence = rx.recv().unwrap();
         assert_eq!(silence.samples.len(), 320);
         assert_eq!(crate::meter::compute_level(&silence.samples).rms, 0.0);
         drop(rx);
-        process_and_send(&stereo_speech, 2, 48000, 16000, 1.5, &tx);
+        process_and_send(&stereo_speech, 2, 1.5, &tx, &mut resampler);
+    }
+}
+
+#[cfg(test)]
+mod resampling_drift_tests {
+    use super::*;
+    #[test]
+    fn callback_rounding_does_not_increase_the_audio_duration() {
+        for rate in [44_100, 48_000] {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let input = vec![1234; rate as usize * 10];
+            let mut resampler = StreamingResampler::new(rate, 16000).unwrap();
+            for chunk in input.chunks(512) {
+                process_and_send(chunk, 1, 1.0, &tx, &mut resampler);
+            }
+            drop(tx);
+            let count: usize = rx.iter().map(|frame| frame.samples.len()).sum();
+            assert_eq!(
+                count, 160_000,
+                "{rate} Hz callbacks changed the audio clock"
+            );
+        }
+    }
+    #[test]
+    fn callback_boundaries_do_not_restart_interpolation() {
+        let input: Vec<i16> = (0..4096_i16).map(|sample| sample % 257 * 80).collect();
+        let expected = StreamingResampler::new(44100, 16000)
+            .unwrap()
+            .process(input.clone());
+        let mut resampler = StreamingResampler::new(44100, 16000).unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        for chunk in input.chunks(127) {
+            process_and_send(chunk, 1, 1.0, &tx, &mut resampler);
+        }
+        drop(tx);
+        let output: Vec<_> = rx.iter().flat_map(|frame| frame.samples).collect();
+        assert_eq!(output, expected);
     }
 }

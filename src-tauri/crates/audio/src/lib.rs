@@ -22,3 +22,5 @@ pub use types::*;
 pub use error::*;
 pub use vad::{Vad, VadConfig, VadState, VadTransition};
 pub use mp3_writer::{Mp3Writer, Mp3WriterError};
+
+mod resampler;

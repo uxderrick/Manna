@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { installPreparedTake } from "./preview-preparation"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Verse } from "@/types"
 import { useBibleStore, useBroadcastStore, useQueueStore } from "@/stores"
 import { useSettingsStore } from "@/stores/settings-store"
@@ -24,7 +25,10 @@ const verse: Verse = {
 }
 
 describe("queue verse actions", () => {
+  let finishPreparation = () => {}
+  afterEach(() => installPreparedTake(null))
   beforeEach(() => {
+    installPreparedTake(commit => { finishPreparation = commit })
     useBibleStore.setState({
       translations: [
         {
@@ -58,6 +62,9 @@ describe("queue verse actions", () => {
       chapter: 3,
       verse: 16,
     })
+    expect(useBroadcastStore.getState().liveVerse).toBeNull()
+    expect(useBroadcastStore.getState().previewVerse?.reference).toBe("John 3:16 (KJV)")
+    finishPreparation()
     expect(useBroadcastStore.getState().liveVerse?.reference).toBe(
       "John 3:16 (KJV)"
     )
@@ -108,4 +115,24 @@ describe("queue verse actions", () => {
     expect(found.item?.kind === "verse" && found.item.chunk?.index).toBe(1)
     expect(useQueueStore.getState().items).toHaveLength(queueLength)
   })
+})
+
+it("carries a detection trace through queue preview and the prepared take", () => {
+  const timing = { trace_id: "test-run:0:1", stream_id: 0, received_unix_ms: Date.now() }
+  let finish = () => {}
+  installPreparedTake(commit => { finish = commit })
+  useBroadcastStore.setState({ previewVerse: null, liveVerse: null })
+  try {
+    presentQueuedVerseLive(verse, 1, timing)
+    const preview = useBroadcastStore.getState().previewVerse!
+    expect(preview.timing?.trace_id).toBe(timing.trace_id)
+    expect(preview.timing?.preview_selected).toBeTypeOf("number")
+    expect(useBroadcastStore.getState().liveVerse).toBeNull()
+    finish()
+    const live = useBroadcastStore.getState().liveVerse!
+    expect(live.timing?.trace_id).toBe(timing.trace_id)
+    expect(live.timing?.go_live_requested).toBeTypeOf("number")
+    expect(live.timing?.go_live_committed).toBeTypeOf("number")
+    expect(useQueueStore.getState().items.some(item => "timing" in item)).toBe(false)
+  } finally { installPreparedTake(null) }
 })

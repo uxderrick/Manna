@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 fn model_filename(platform: &str) -> &'static str {
     if platform == "windows" {
@@ -21,27 +21,10 @@ fn default_provider(platform: &str, whisper_enabled: bool) -> &'static str {
     }
 }
 
-fn resolve_model(bundle: &Path, development: Option<&Path>) -> Result<PathBuf, String> {
-    let bundled = bundle.join(model_relative());
-    if bundled.is_file() {
-        return Ok(bundled);
-    }
-    if let Some(path) = development
-        .map(|root| root.join(model_relative()))
-        .filter(|p| p.is_file())
-    {
-        return Ok(path);
-    }
-    Err("The offline speech model is missing. Reinstall Manna, or choose a cloud provider in Settings → Speech Recognition.".into())
-}
-
 pub fn model_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let bundle = app.path().resource_dir().map_err(|e| e.to_string())?;
-    let development = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    resolve_model(
-        &bundle,
-        cfg!(debug_assertions).then_some(development.as_path()),
-    )
+    let path = crate::resource_path(app, &model_relative().to_string_lossy());
+    if path.is_file() { return Ok(path); }
+    Err("The offline speech model is missing. Restore it from your Manna installer, or choose a cloud provider in Settings → Speech Recognition.".into())
 }
 
 #[tauri::command]
@@ -95,29 +78,5 @@ mod tests {
         assert_eq!(default_provider("windows", true), "whisper");
         assert_eq!(default_provider("macos", true), "whisper");
         assert_eq!(default_provider("windows", false), "deepgram");
-    }
-    #[test]
-    fn release_never_uses_a_development_model() {
-        let temp = tempfile::tempdir().unwrap();
-        let dev = temp.path().join("development");
-        let model = dev.join(model_relative());
-        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
-        std::fs::write(&model, b"development").unwrap();
-        assert!(resolve_model(&temp.path().join("bundle"), None).is_err());
-        assert_eq!(
-            resolve_model(&temp.path().join("bundle"), Some(&dev)).unwrap(),
-            model
-        );
-    }
-    #[test]
-    fn bundle_wins_over_development() {
-        let temp = tempfile::tempdir().unwrap();
-        let model = temp.path().join(model_relative());
-        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
-        std::fs::write(&model, b"bundled").unwrap();
-        assert_eq!(
-            resolve_model(temp.path(), Some(temp.path())).unwrap(),
-            model
-        );
     }
 }

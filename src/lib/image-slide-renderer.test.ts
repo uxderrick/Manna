@@ -1,3 +1,6 @@
+import { setChurchAssets } from "@/lib/church-assets"
+import { beforeEach as beforePrivatePack } from "vitest"
+beforePrivatePack(() => setChurchAssets({ "/service-slides/pastor-john-kennedy-starburst.png": "/managed/portrait.png", "/EWC-White.png": "/managed/logo.png" }))
 import { expect, it, vi } from "vitest"
 import { drawImageSlide } from "./image-slide-renderer"
 import type { ImageSlide } from "@/types"
@@ -385,4 +388,14 @@ it("centers only the EWC symbol at the bottom of the portrait artwork", () => {
     mark
   )
   expect(draw).not.toHaveBeenCalled()
+})
+
+
+it("draws a full-screen video without any text overlay", () => {
+  const { ctx, draws } = context()
+  const draw = vi.spyOn(ctx, "drawImage")
+  const video = { readyState: 4, videoWidth: 1920, videoHeight: 1080 } as HTMLVideoElement
+  drawImageSlide(ctx, undefined, { ...slide, mediaType: "video" }, 1920, 1080, undefined, undefined, video)
+  expect(draw).toHaveBeenCalledWith(video, 0, 0, 1920, 1080)
+  expect(draws).toEqual([])
 })

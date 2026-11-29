@@ -1,3 +1,4 @@
+import type { DetectionTiming } from "./detection-timing"
 import { queueVerseToRenderData } from "@/hooks/use-broadcast"
 import { bibleActions } from "@/hooks/use-bible"
 import { useBroadcastStore, useQueueStore } from "@/stores"
@@ -52,7 +53,7 @@ export function addOrFindQueuedVerse(
   return { item: inserted[0], index }
 }
 
-export function previewQueuedVerse(verse: Verse, confidence = 1): void {
+export function previewQueuedVerse(verse: Verse, confidence = 1, timing?: DetectionTiming): void {
   const { item, index } = addOrFindQueuedVerse(verse, confidence)
   if (!item || item.kind !== "verse") return
 
@@ -60,13 +61,13 @@ export function previewQueuedVerse(verse: Verse, confidence = 1): void {
   useBroadcastStore
     .getState()
     .setPreviewVerse(
-      queueVerseToRenderData(item)
+      { ...queueVerseToRenderData(item), ...(timing ? { timing } : {}) }
     )
 }
 
-export function presentQueuedVerseLive(verse: Verse, confidence = 1): void {
+export function presentQueuedVerseLive(verse: Verse, confidence = 1, timing?: DetectionTiming): void {
   bibleActions.selectVerse(verse)
   bibleActions.navigateToVerse(verse.book_number, verse.chapter, verse.verse)
-  previewQueuedVerse(verse, confidence)
+  previewQueuedVerse(verse, confidence, timing)
   useBroadcastStore.getState().goLive()
 }
