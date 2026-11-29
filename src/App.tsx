@@ -1,3 +1,4 @@
+import { startPreviewPreparation } from "@/lib/preview-preparation-bridge"
 import { useEffect } from "react"
 import { checkStartupResources } from "@/lib/startup-resources"
 import { invoke } from "@tauri-apps/api/core"
@@ -13,6 +14,8 @@ import { GettingStartedDialog } from "@/components/onboarding/(modals)/getting-s
 export function App() {
   useRemoteControl()
   const hydrated = useSettingsStore((s) => s.settingsHydrated)
+
+  useEffect(() => startPreviewPreparation(), [])
 
   useEffect(() => {
     void checkStartupResources()

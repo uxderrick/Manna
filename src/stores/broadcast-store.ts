@@ -1,3 +1,4 @@
+import { takePreparedPreview } from "@/lib/preview-preparation"
 import {
   parseBroadcastTheme,
   constrainThemeLayout,
@@ -472,25 +473,13 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
     })
   },
   goLive: () => {
-    const { projectorMonitorIndex } = get()
-    // If projector window is already mounted (e.g. from session start), leave
-    // it alone — re-opening kills the existing window.
-    void invoke("is_broadcast_open", { outputId: "main" })
-      .then((isOpen) => {
-        if (isOpen) return
-        const idx = projectorMonitorIndex ?? 0
-        return invoke("open_broadcast_window", {
-          outputId: "main",
-          monitorIndex: idx,
-        })
-      })
-      .catch((err) => console.warn("[broadcast-store]", err))
-
     const { previewVerse } = get()
-    if (previewVerse) {
+    if (!previewVerse) return
+    takePreparedPreview(() => {
+      if (get().previewVerse !== previewVerse) return
       get().setLiveVerse(previewVerse)
       set({ previewVerse: null })
-    }
+    })
   },
   clearScreen: () => {
     releasePlanOutput()

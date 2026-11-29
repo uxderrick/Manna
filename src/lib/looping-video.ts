@@ -2,9 +2,10 @@
 export function startLoopingVideo(
   url: string,
   paint: () => void,
-  failed?: () => void
+  failed?: () => void,
+  prepared?: HTMLVideoElement,
 ) {
-  const video = document.createElement("video")
+  const video = prepared ?? document.createElement("video")
   video.muted = true
   video.loop = true
   video.playsInline = true
@@ -54,7 +55,7 @@ export function startLoopingVideo(
     failed?.()
   }
   video.addEventListener("error", onError)
-  video.src = url
+  if (!prepared) video.src = url
   if (decodedFrames) decodedFrame = video.requestVideoFrameCallback(decodedTick)
   animationFrame = requestAnimationFrame(fallbackTick)
   void video.play().catch(onError)

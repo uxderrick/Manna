@@ -1,8 +1,10 @@
 import { YouTubePlayer } from "@/components/broadcast/youtube-player"
 import { initializeChurchAssets, resolveChurchAsset } from "@/lib/church-assets"
 import { getSpeakerPortraitUrl, SPEAKER_LOGO_MARK } from "@/lib/speaker-portrait"
-import { drawImageSlide } from "@/lib/image-slide-renderer"
-import { startLoopingVideo, drawVideoCover } from "@/lib/looping-video"
+import { renderSlideFrame, videoFor, type BroadcastPayload } from "@/lib/broadcast-frame"
+import { prepareFrame } from "@/lib/prepare-frame"
+import { PreparedSlides, type PreparedFrame } from "@/lib/prepared-slides"
+import { startLoopingVideo } from "@/lib/looping-video"
 import { afterBroadcastPaint } from "@/lib/after-broadcast-paint"
 import { info } from "@tauri-apps/plugin-log"
 import { createRoot } from "react-dom/client"
@@ -11,9 +13,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow"
 import { listen, emit } from "@tauri-apps/api/event"
 import { insetsToTransform, IDENTITY_INSETS, type CalibrationInsets } from "@/lib/projector-calibration"
-import { renderVerse } from "@/lib/verse-renderer"
-import { renderNotes } from "@/lib/notes-renderer"
-import type { ImageSlide, BroadcastTheme, VerseRenderData, NotesSlide } from "@/types/broadcast"
+import type { ImageSlide, BroadcastTheme } from "@/types/broadcast"
 import type { NdiConfigEventPayload, NdiFrameRequest } from "@/types"
 
 /** Convert Uint8Array/Uint8ClampedArray to base64 using Function.apply (avoids spread stack overflow) */
@@ -182,18 +182,6 @@ function wrapAnnouncement(
   return out
 }
 
-interface BroadcastPayload {
-  sentAt?: number
-  hidden?: boolean
-  theme: BroadcastTheme
-  verse: VerseRenderData | null
-  blankLogo?: boolean
-  blankVideoUrl?: string | null
-  blankLogoUrl?: string
-  fullscreenImage?: ImageSlide | null
-  notes?: NotesSlide | null
-}
-
 const BLANK_LOGO_URL = "/manna-logo.png"
 
 interface AnnouncementPayload {
@@ -208,6 +196,8 @@ export function BroadcastCanvas() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const videoLoopRef = useRef<ReturnType<typeof startLoopingVideo> | null>(null)
   const videoUrlRef = useRef<string | null>(null)
+  const cacheRef = useRef<PreparedSlides | null>(null)
+  const activeFrameRef = useRef<PreparedFrame | null>(null)
   const latestData = useRef<BroadcastPayload | null>(null)
   const announcementRef = useRef<AnnouncementPayload | null>(null)
   const announcementTimerRef = useRef<number | null>(null)
@@ -247,67 +237,25 @@ export function BroadcastCanvas() {
         ctx.fillRect(0, 0, width, height)
         return
       }
-      const { theme, verse, blankLogo, blankLogoUrl, fullscreenImage, notes } = data
-      const logoUrl = blankLogoUrl || BLANK_LOGO_URL
       const announcement = announcementRef.current
-
-      if (announcement && announcement.mode === "slide") {
+      if (announcement?.mode === "slide") {
         drawSlideAnnouncement(ctx, width, height, announcement.text)
         return
       }
-
-      if (fullscreenImage) {
-        drawImageSlide(ctx, fullscreenImage.mediaType === "youtube" ? undefined : imageCacheRef.current.get(fullscreenImage.mediaType ? fullscreenImage.poster ?? "" : fullscreenImage.url), fullscreenImage, width, height, imageCacheRef.current.get(getSpeakerPortraitUrl(fullscreenImage) ?? ""), imageCacheRef.current.get(SPEAKER_LOGO_MARK), videoLoopRef.current?.video)
-        if (announcement && announcement.mode === "ticker") {
-          drawTickerAnnouncement(ctx, width, height, announcement.text, tickerOffsetRef.current)
-        }
-        return
-      }
-
-      if (notes) {
-        renderNotes(ctx, theme, notes, width, height)
-        if (announcement && announcement.mode === "ticker") {
-          drawTickerAnnouncement(ctx, width, height, announcement.text, tickerOffsetRef.current)
-        }
-        return
-      }
-
-      if (blankLogo) {
-        ctx.fillStyle = "#000"
-        ctx.fillRect(0, 0, width, height)
-        if (drawVideoCover(ctx, videoLoopRef.current?.video ?? null, width, height)) {
-          if (announcement?.mode === "ticker") drawTickerAnnouncement(ctx, width, height, announcement.text, tickerOffsetRef.current)
-          return
-        }
-        const img = imageCacheRef.current.get(logoUrl)
-        if (img && img.complete && img.naturalWidth > 0) {
-          const target = Math.min(width, height) * 0.99
-          const aspect = img.naturalWidth / img.naturalHeight
-          const logoW = aspect >= 1 ? target : target * aspect
-          const logoH = aspect >= 1 ? target / aspect : target
-          ctx.drawImage(img, (width - logoW) / 2, (height - logoH) / 2, logoW, logoH)
-        }
-        if (announcement && announcement.mode === "ticker") {
-          drawTickerAnnouncement(ctx, width, height, announcement.text, tickerOffsetRef.current)
-        }
-        return
-      }
-
-      const result = renderVerse(ctx, theme, verse, {
-        scale: 1,
-        imageCache: imageCacheRef.current,
-        backgroundVideo: videoLoopRef.current?.video,
-      })
-      if (!result) {
-        ctx.fillStyle = "#000"
-        ctx.fillRect(0, 0, width, height)
-        logDebug("renderVerse returned null; drew fallback frame")
+      const frame = activeFrameRef.current
+      if (frame) {
+        ctx.save()
+        ctx.scale(width / frame.canvas.width, height / frame.canvas.height)
+        frame.draw(ctx, videoLoopRef.current?.video ?? null)
+        ctx.restore()
+      } else {
+        renderSlideFrame(ctx, data, width, height, imageCacheRef.current, videoLoopRef.current?.video ?? null)
       }
       if (announcement && announcement.mode === "ticker") {
         drawTickerAnnouncement(ctx, width, height, announcement.text, tickerOffsetRef.current)
       }
     },
-    [logDebug],
+    [],
   )
 
   const applyCalibrationTransform = useCallback(() => {
@@ -492,26 +440,24 @@ export function BroadcastCanvas() {
     )
   }, [])
 
-  const syncVideo = useCallback(() => {
+  const syncVideo = useCallback((prepared?: PreparedFrame) => {
     const data = latestData.current
     const canPlay = data && !data.hidden && !data.notes && announcementRef.current?.mode !== "slide"
-    const url = !canPlay
-      ? null
-      : data.fullscreenImage
-        ? data.fullscreenImage.mediaType === "video" ? data.fullscreenImage.url : null
-      : data.blankLogo
-        ? data.blankVideoUrl ?? null
-        : data.theme.background.type === "video"
-          ? data.theme.background.video?.url ?? null
-          : null
+    const url = canPlay ? videoFor(data) : null
     if (url === videoUrlRef.current) return
+    const oldVideo = videoLoopRef.current?.video
+    if (oldVideo && cacheRef.current?.invalidateVideo(oldVideo)) {
+      void emit("broadcast:preparation-invalidated", { outputId: OUTPUT_ID }).catch(() => {})
+    }
     videoLoopRef.current?.stop()
     videoLoopRef.current = null
     videoUrlRef.current = url
-    if (url) videoLoopRef.current = startLoopingVideo(url, () => {
+    const video = prepared?.videoUrl === url ? prepared.video ?? undefined : undefined
+    if (video && prepared) prepared.ownedVideo = false
+    if (url) videoLoopRef.current = startLoopingVideo(resolveChurchAsset(url), () => {
       draw()
       if (ndiConfigRef.current.active && Date.now() - lastPushRef.current >= 1000 / ndiConfigRef.current.fps) void pushNdiFrame()
-    }, draw)
+    }, draw, video)
   }, [draw, pushNdiFrame])
 
   useEffect(() => {
@@ -532,40 +478,78 @@ export function BroadcastCanvas() {
     const unlistenPreload = currentWindow.listen<{ theme: BroadcastTheme }>(`broadcast:preload:${OUTPUT_ID}`, (event) => {
       warmTheme(event.payload.theme)
     })
-    const unlisten = currentWindow.listen<BroadcastPayload>(`broadcast:verse-update:${OUTPUT_ID}`, (event) => {
-      const receivedAt = Date.now()
+    let disposed = false
+    let liveGeneration = 0
+    const cache = new PreparedSlides((data, signal) => prepareFrame(data, signal, url =>
+      url === videoUrlRef.current ? videoLoopRef.current?.video ?? null : null))
+    cacheRef.current = cache
+    const unlistenPrepare = currentWindow.listen<{ requestId: string; data: BroadcastPayload }>(`broadcast:prepare:${OUTPUT_ID}`, event => {
+      if (disposed) return
+      const { requestId, data } = event.payload
+      void cache.prepare(data).then(() => {
+        if (!disposed) return emit("broadcast:prepared", { requestId, outputId: OUTPUT_ID, status: "ready" })
+      }, error => {
+        if (!disposed) return emit("broadcast:prepared", { requestId, outputId: OUTPUT_ID, status: "error", error: String(error instanceof Error ? error.message : error) })
+      }).catch(() => {})
+    })
+    const apply = (data: BroadcastPayload, frame: PreparedFrame | null, receivedAt = Date.now(), preparationMs = 0) => {
+      const previous = activeFrameRef.current
+      activeFrameRef.current = frame
       const renderStarted = performance.now()
-      latestData.current = event.payload
-      syncVideo()
+      latestData.current = data
+      syncVideo(frame ?? undefined)
+      previous?.dispose()
       syncYouTube()
-      warmTheme(event.payload.theme)
-      if (event.payload.blankLogo) {
-        preloadImage(event.payload.blankLogoUrl || BLANK_LOGO_URL, "Blank logo")
+      if (!frame) warmTheme(data.theme)
+      if (!frame && data.blankLogo) {
+        preloadImage(data.blankLogoUrl || BLANK_LOGO_URL, "Blank logo")
       }
-      const slide = event.payload.fullscreenImage
+      const slide = data.fullscreenImage
       const poster = slide?.mediaType === "youtube" ? undefined : slide?.mediaType ? slide.poster : slide?.url
-      if (poster) preloadImage(poster, "Fullscreen media poster")
-      const portraitUrl = getSpeakerPortraitUrl(event.payload.fullscreenImage)
-      if (portraitUrl) {
+      if (!frame && poster) preloadImage(poster, "Fullscreen media poster")
+      const portraitUrl = getSpeakerPortraitUrl(data.fullscreenImage)
+      if (!frame && portraitUrl) {
         preloadImage(portraitUrl, "Speaker portrait")
         preloadImage(SPEAKER_LOGO_MARK, "EWC mark")
       }
       logDebug("Received broadcast:verse-update", {
-        hasVerse: Boolean(event.payload.verse),
-        blankLogo: Boolean(event.payload.blankLogo),
-        themeId: event.payload.theme.id,
+        hasVerse: Boolean(data.verse),
+        blankLogo: Boolean(data.blankLogo),
+        themeId: data.theme.id,
       })
       draw()
       const drawMs = Math.round(performance.now() - renderStarted)
+      void info(`[BROADCAST-PREPARATION] output=${OUTPUT_ID} preparation_ms=${Math.round(preparationMs)} cache_hit=${frame && preparationMs === 0 ? 1 : 0}`).catch(() => {})
       cancelAfterPaintRef.current?.()
       cancelAfterPaintRef.current = afterBroadcastPaint(() => {
-        if (event.payload.sentAt != null) {
+        if (data.sentAt != null) {
           const pendingImages = [...imageCacheRef.current.values()].filter((image) => !image.complete).length
-          void info(`[BROADCAST-TIMING] output=${OUTPUT_ID} transport_ms=${receivedAt - event.payload.sentAt} draw_ms=${drawMs} paint_opportunity_ms=${Date.now() - event.payload.sentAt} pending_images=${pendingImages}`)
+          void info(`[BROADCAST-TIMING] output=${OUTPUT_ID} transport_ms=${receivedAt - data.sentAt} draw_ms=${drawMs} paint_opportunity_ms=${Date.now() - data.sentAt} pending_images=${pendingImages}`)
             .catch(() => {})
         }
         pushNdiBurst()
       })
+    }
+    const unlisten = currentWindow.listen<BroadcastPayload>(`broadcast:verse-update:${OUTPUT_ID}`, event => {
+      if (disposed) return
+      const data = event.payload
+      const receivedAt = Date.now()
+      const started = performance.now()
+      const generation = ++liveGeneration
+      if (data.hidden || data.fullscreenImage?.mediaType === "youtube" || (!data.verse && !data.fullscreenImage && !data.blankLogo && !data.notes)) {
+        apply(data, null)
+        return
+      }
+      const ready = cache.take(data)
+      if (ready) { apply(data, ready); return }
+      void cache.prepare(data).then(() => {
+        if (!disposed && generation === liveGeneration) {
+          const frame = cache.take(data)
+          if (frame) apply(data, frame, receivedAt, performance.now() - started)
+        }
+      }, error => {
+        if (!disposed && generation === liveGeneration) return emit("broadcast:preparation-error", { outputId: OUTPUT_ID, error: String(error instanceof Error ? error.message : error) })
+      }).catch(() => {})
     })
 
     const unlistenAnnouncement = currentWindow.listen<AnnouncementPayload | null>(`broadcast:announcement:${OUTPUT_ID}`, (event) => {
@@ -619,19 +603,26 @@ export function BroadcastCanvas() {
         // Command may not exist yet
       })
 
-    void currentWindow.emitTo("main", "broadcast:output-ready").then(() => {
+    void Promise.all([unlisten, unlistenPrepare, unlistenPreload, unlistenAnnouncement, unlistenNdiConfig]).then(() => { if (!disposed) return currentWindow.emitTo("main", "broadcast:output-ready", { outputId: OUTPUT_ID }) }).then(() => {
       logDebug("Sent broadcast:output-ready")
     }).catch(() => {
       console.warn("[broadcast-output] failed to send output-ready event")
     })
 
     return () => {
+      disposed = true
+      liveGeneration++
+      cache.clear()
+      cacheRef.current = null
+      activeFrameRef.current?.dispose()
+      activeFrameRef.current = null
       videoLoopRef.current?.stop()
       videoLoopRef.current = null
       videoUrlRef.current = null
       cancelAfterPaintRef.current?.()
       unlisten.then((fn) => fn())
       unlistenPreload.then((fn) => fn())
+      unlistenPrepare.then((fn) => fn())
       unlistenAnnouncement.then((fn) => fn())
       unlistenNdiConfig.then((fn) => fn())
       if (announcementTimerRef.current !== null) {

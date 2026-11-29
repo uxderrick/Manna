@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { installPreparedTake } from "./preview-preparation"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Verse } from "@/types"
 import { useBibleStore, useBroadcastStore, useQueueStore } from "@/stores"
 import { useSettingsStore } from "@/stores/settings-store"
@@ -24,7 +25,10 @@ const verse: Verse = {
 }
 
 describe("queue verse actions", () => {
+  let finishPreparation = () => {}
+  afterEach(() => installPreparedTake(null))
   beforeEach(() => {
+    installPreparedTake(commit => { finishPreparation = commit })
     useBibleStore.setState({
       translations: [
         {
@@ -58,6 +62,9 @@ describe("queue verse actions", () => {
       chapter: 3,
       verse: 16,
     })
+    expect(useBroadcastStore.getState().liveVerse).toBeNull()
+    expect(useBroadcastStore.getState().previewVerse?.reference).toBe("John 3:16 (KJV)")
+    finishPreparation()
     expect(useBroadcastStore.getState().liveVerse?.reference).toBe(
       "John 3:16 (KJV)"
     )

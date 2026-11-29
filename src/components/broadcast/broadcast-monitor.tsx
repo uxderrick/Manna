@@ -1,3 +1,4 @@
+import { PreviewMonitor } from "./preview-monitor"
 import { MonitorAppearanceControls } from "./monitor-appearance-controls"
 import { withLiveBackground, backgroundContext } from "@/lib/live-backgrounds"
 import { resolveBlankBackground } from "@/lib/brand"
@@ -36,7 +37,6 @@ export function BroadcastMonitor() {
   const blankBackground = resolveBlankBackground(useSettingsStore((s) => s.brand))
   const outputHidden = useBroadcastStore((s) => s.outputHidden)
   const isLive = useBroadcastStore((s) => s.isLive)
-  const goLive = useBroadcastStore((s) => s.goLive)
   const clearScreen = useBroadcastStore((s) => s.clearScreen)
   const announcement = useBroadcastStore((s) => s.announcement)
   const themes = useBroadcastStore((s) => s.themes)
@@ -48,9 +48,7 @@ export function BroadcastMonitor() {
 
   const backgrounds = useBroadcastStore((state) => state.backgrounds)
   const liveChoice = backgrounds[backgroundContext(liveVerse)]
-  const previewChoice = backgrounds[backgroundContext(previewVerse)]
   const liveTheme = useMemo(() => withLiveBackground(activeTheme, liveChoice), [activeTheme, liveChoice])
-  const previewTheme = useMemo(() => withLiveBackground(activeTheme, previewChoice), [activeTheme, previewChoice])
 
   const handleLiveHighlightsChange = (highlights: TextHighlight[]) => {
     useBroadcastStore.getState().updateLiveVerseHighlights(highlights)
@@ -270,29 +268,7 @@ export function BroadcastMonitor() {
         </button>
       </div>
 
-      {/* Preview — bottom */}
-      <div>
-        <div className="mb-1 flex items-center justify-between">
-          <span className="text-[9px] font-semibold uppercase tracking-widest text-white/35">
-            Preview
-          </span>
-          {previewVerse && (
-            <button
-              onClick={goLive}
-              className="rounded bg-primary px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-primary-foreground transition-colors hover:bg-primary/90"
-            >
-              Go Live
-            </button>
-          )}
-        </div>
-        <div className="overflow-hidden rounded ring-1 ring-blue-500/15">
-          <CanvasVerse
-            theme={previewTheme}
-            verse={previewVerse}
-            className="w-full"
-          />
-        </div>
-      </div>
+      <PreviewMonitor />
 
       {/* ── Quick Controls ─────────────────────────── */}
       <div className="flex flex-col gap-2 border-t border-white/6 pt-2">
