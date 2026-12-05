@@ -79,7 +79,7 @@ interface SongMatchState {
   mode: DetectionMode
   status: SongModeStatus | null
   bySource: Partial<Record<SongMatchSource, SourceState>>
-  /** The last song's matches, put aside when singing stopped. */
+  /** Session history; never used to rank or renew current matches. */
   earlier: MergedSongMatch[]
   /** Bounded evidence from the current recognition turn; survives result expiry. */
   lyricEvidence: string[]
@@ -102,8 +102,6 @@ interface SongMatchState {
   clear: () => void
 }
 
-/** Songs kept in the "earlier" list. */
-const EARLIER_MAX = 3
 
 // Three sound checks fit within this hold; silence must not pin a result forever.
 const MATCH_TTL_MS = 8_000
@@ -134,6 +132,28 @@ function expireSources(bySource: SongMatchState["bySource"], now: number) {
     }
   }
   return next
+}
+
+/** Preserve the strongest snapshot and all observed sources, once per song. */
+function rememberSongs(history: MergedSongMatch[], incoming: MergedSongMatch[]) {
+  if (!incoming.length) return history
+  const updated = incoming.map((match) => {
+    const old = history.find((m) => m.songId === match.songId)
+    if (!old) return match
+    const best = match.score >= old.score ? match : old
+    return {
+      ...best,
+      line: best.line ?? match.line ?? old.line,
+      stanza: best.stanza ?? match.stanza ?? old.stanza,
+      sources: [...new Set([...old.sources, ...match.sources])],
+      confirmedBy: [...new Set([...old.confirmedBy, ...match.confirmedBy])],
+      confident: old.confident || match.confident,
+      confirmedAt: Math.max(old.confirmedAt, match.confirmedAt),
+      updatedAt: match.updatedAt,
+    }
+  })
+  const ids = new Set(updated.map((m) => m.songId))
+  return [...updated, ...history.filter((m) => !ids.has(m.songId))]
 }
 
 export const useSongMatchStore = create<SongMatchState>((set) => ({
@@ -169,6 +189,13 @@ export const useSongMatchStore = create<SongMatchState>((set) => ({
         return bySource === state.bySource ? state : { bySource }
       }
       const lyricEvidence = finalLine ? [] : evidence ? [...seen, evidence] : seen
+      const first = payload.matches[0]
+      const earlier = rememberSongs(state.earlier, mergeSongMatches({
+        [payload.source]: {
+          matches: payload.matches, confident: payload.confident, updatedAt: now,
+          confirmation: payload.confident && first ? { match: first, at: now } : undefined,
+        },
+      }))
       const previous = bySource[payload.source]
       const incoming = payload.matches[0]
       let confirmation = payload.confident && incoming
@@ -203,9 +230,10 @@ export const useSongMatchStore = create<SongMatchState>((set) => ({
       if (payload.matches.length === 0 && !confirmation && !candidate) {
         const next = { ...bySource }
         delete next[payload.source]
-        return { bySource: next, lyricEvidence, lyricTurnId }
+        return { bySource: next, earlier, lyricEvidence, lyricTurnId }
       }
       return {
+        earlier,
         lyricEvidence,
         lyricTurnId,
         bySource: {
@@ -224,7 +252,6 @@ export const useSongMatchStore = create<SongMatchState>((set) => ({
   }),
   putAside: (keepSongId = null) =>
     set((state) => {
-      const current = mergeSongMatches(state.bySource).filter((m) => m.songId !== keepSongId)
       // The song on screen stays a current match.
       const bySource: SongMatchState["bySource"] = {}
       for (const source of ["lyrics", "sound"] as const) {
@@ -235,10 +262,7 @@ export const useSongMatchStore = create<SongMatchState>((set) => ({
         const candidate = previous.candidate?.match.songId === keepSongId ? previous.candidate : undefined
         if (kept.length || confirmation || candidate) bySource[source] = { ...previous, matches: kept, confirmation, candidate }
       }
-      if (current.length === 0) return { bySource, lyricEvidence: [] }
-      const ids = new Set(current.map((m) => m.songId))
-      const earlier = [...current, ...state.earlier.filter((m) => !ids.has(m.songId))].slice(0, EARLIER_MAX)
-      return { bySource, earlier, lyricEvidence: [] }
+      return { bySource, lyricEvidence: [] }
     }),
   clear: () => set({ bySource: {}, earlier: [], lyricEvidence: [], lyricTurnId: undefined }),
 }))

@@ -23,9 +23,9 @@ export function SongMatchCard({ match, earlier = false }: { match: MergedSongMat
 
   const goLive = () => {
     presentSongLive(song.id, startSlide(song, match))
-    // The operator confirmed it: learn from what was just heard so this
-    // song is recognised sooner next time.
-    if (soundOn) {
+    // Only a current detection can label the next audio capture.
+    // A historical selection may be unrelated to what is being sung now.
+    if (soundOn && !earlier) {
       const notice = toast.loading("Learning current song (10 seconds)…")
       void invoke<boolean>("confirm_detected_song", { songId: song.id })
         .then((saved) => {
@@ -109,4 +109,3 @@ function startSlide(song: Song, match: MergedSongMatch): number {
   )
   return slideFor(slides, 0, song, { stanza: match.stanza, line }, false) ?? 0
 }
-

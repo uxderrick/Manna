@@ -1,3 +1,4 @@
+import { useSongMatchStore } from "./song-match-store"
 import { create } from "zustand"
 import type { SermonSession } from "@/types/session"
 import { useTranscriptStore } from "./transcript-store"
@@ -56,6 +57,7 @@ export const useSessionStore = create<SessionState & SessionActions>((set, get) 
     if (get().activeSession?.id !== session?.id) {
       useTranscriptStore.getState().clearTranscript()
       useDetectionStore.getState().clearDetections()
+      useSongMatchStore.getState().clear()
     }
     set((state) => ({
       activeSession: session,

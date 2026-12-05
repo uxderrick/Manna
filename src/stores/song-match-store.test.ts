@@ -167,7 +167,7 @@ describe("song match store", () => {
     s.putAside("live")
     const state = useSongMatchStore.getState()
     expect(mergeSongMatches(state.bySource).map((m) => m.songId)).toEqual(["live"])
-    expect(state.earlier.map((m) => m.songId)).toEqual(["other"])
+    expect(state.earlier.map((m) => m.songId)).toEqual(["live", "other"])
   })
 })
 

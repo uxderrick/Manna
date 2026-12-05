@@ -184,7 +184,7 @@ export function SongMatches() {
         ))}
         {earlier.length > 0 && (
           <>
-            <p className="px-3 pt-3 text-[0.625rem] font-medium uppercase tracking-wider text-muted-foreground">Earlier</p>
+            <p className="px-3 pt-3 text-[0.625rem] font-medium uppercase tracking-wider text-muted-foreground">Recent detections</p>
             {earlier.map((m) => (
               <SongMatchCard key={`earlier-${m.songId}`} match={m} earlier />
             ))}
