@@ -4,6 +4,10 @@
 //! the runner-up by `margin` cohort standard deviations. Before that, or
 //! without a clear lead, offer the operator the top 3.
 //!
+//! The room-preview policy also requires absolute similarity and support
+//! from a later audio check (see [`Confirmation`]). The research figures
+//! below describe the earlier relative-only policy, not these new defaults.
+//!
 //! The margin is in this crate's cohort units (calibrated on 20 s reference
 //! shingles), which are wider than the research script's, so it was re-tuned
 //! by replaying the research streams through this code
@@ -30,6 +34,9 @@ use crate::library::SongScore;
 pub struct PolicyConfig {
     /// Seconds of music heard before any commit.
     pub min_heard_s: f32,
+    /// Relative separation alone is unreliable with a small reference library.
+    /// Require an actual audio cosine of at least this value to confirm.
+    pub min_similarity: f32,
     /// Lead over the runner-up (cohort-normalised) needed to commit.
     pub margin: f32,
     /// How many candidates to suggest.
@@ -42,7 +49,7 @@ pub struct PolicyConfig {
 
 impl Default for PolicyConfig {
     fn default() -> Self {
-        Self { min_heard_s: 6.0, margin: 2.5, suggestions: 3, min_suggest_s: 3.0, off_plan_margin: 1.0 }
+        Self { min_heard_s: 6.0, min_similarity: 0.5, margin: 2.5, suggestions: 3, min_suggest_s: 3.0, off_plan_margin: 1.0 }
     }
 }
 
@@ -97,10 +104,43 @@ pub fn decide(scores: &[SongScore], heard_s: f32, plan: &[String], cfg: &PolicyC
     suggested.truncate(cfg.suggestions);
 
     let clear_lead = runner.is_some_and(|r| best.z - r.z >= cfg.margin);
-    if off_plan.is_none() && heard_s >= cfg.min_heard_s && clear_lead {
+    if off_plan.is_none() && heard_s >= cfg.min_heard_s && best.similarity >= cfg.min_similarity && clear_lead {
         return Decision::Commit { candidate: candidate(best) };
     }
     Decision::Suggest { candidates: suggested }
+}
+
+/// A confident audio result needs support from a later audio check.
+/// Use a lower continuation threshold to avoid flapping at the boundary.
+#[derive(Debug, Default)]
+pub struct Confirmation {
+    pending: Option<(String, f32)>,
+}
+
+impl Confirmation {
+    pub fn reset(&mut self) {
+        self.pending = None;
+    }
+
+    pub fn decide(&mut self, scores: &[SongScore], heard_s: f32, plan: &[String], cfg: &PolicyConfig) -> Decision {
+        let support_cfg = PolicyConfig { min_similarity: cfg.min_similarity * 0.9, margin: cfg.margin * 0.8, ..*cfg };
+        if let Decision::Commit { candidate } = decide(scores, heard_s, plan, &support_cfg) {
+            if self.pending.as_ref().is_some_and(|(id, heard)| id == &candidate.song_id && heard_s > *heard) {
+                self.pending = Some((candidate.song_id.clone(), heard_s));
+                return Decision::Commit { candidate };
+            }
+        }
+        // Arm during early listening, so clean audio can still confirm at 6 s.
+        let arm_cfg = PolicyConfig { min_heard_s: cfg.min_suggest_s, ..*cfg };
+        self.pending = match decide(scores, heard_s, plan, &arm_cfg) {
+            Decision::Commit { candidate } => Some((candidate.song_id, heard_s)),
+            _ => None,
+        };
+        match decide(scores, heard_s, plan, cfg) {
+            Decision::Commit { candidate } => Decision::Suggest { candidates: vec![candidate] },
+            other => other,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -135,6 +175,44 @@ mod tests {
     }
 
     #[test]
+    fn relative_lead_cannot_confirm_a_weak_audio_match() {
+        let s = vec![
+            SongScore { song_id: "wrong".into(), similarity: 0.25, z: 5.0 },
+            SongScore { song_id: "other".into(), similarity: 0.2, z: 0.0 },
+        ];
+        assert!(matches!(decide(&s, 12.0, &[], &PolicyConfig::default()), Decision::Suggest { .. }));
+    }
+
+    #[test]
+    fn one_strong_spike_is_not_a_confirmation() {
+        let mut confirmation = Confirmation::default();
+        let strong = vec![SongScore { song_id: "a".into(), similarity: 0.57, z: 5.13 }, SongScore { song_id: "b".into(), similarity: 0.3, z: 1.0 }];
+        assert!(matches!(confirmation.decide(&strong, 12.0, &[], &PolicyConfig::default()), Decision::Suggest { .. }));
+        let weak = vec![SongScore { song_id: "a".into(), similarity: 0.38, z: 2.46 }, SongScore { song_id: "b".into(), similarity: 0.2, z: 0.05 }];
+        assert!(matches!(confirmation.decide(&weak, 14.0, &[], &PolicyConfig::default()), Decision::Suggest { .. }));
+    }
+
+    #[test]
+    fn a_strong_match_with_repeat_support_is_confirmed() {
+        let mut confirmation = Confirmation::default();
+        let strong = vec![SongScore { song_id: "a".into(), similarity: 0.54, z: 4.29 }, SongScore { song_id: "b".into(), similarity: 0.3, z: 1.0 }];
+        confirmation.decide(&strong, 12.0, &[], &PolicyConfig::default());
+        let supported = vec![SongScore { song_id: "a".into(), similarity: 0.49, z: 3.68 }, SongScore { song_id: "b".into(), similarity: 0.41, z: 1.44 }];
+        assert!(matches!(confirmation.decide(&supported, 14.0, &[], &PolicyConfig::default()), Decision::Commit { .. }));
+        confirmation.reset();
+        assert!(matches!(confirmation.decide(&supported, 16.0, &[], &PolicyConfig::default()), Decision::Suggest { .. }));
+    }
+
+    #[test]
+    fn checking_the_same_audio_twice_cannot_confirm_it() {
+        let mut confirmation = Confirmation::default();
+        let s = vec![SongScore { song_id: "a".into(), similarity: 0.7, z: 5.0 }, SongScore { song_id: "b".into(), similarity: 0.2, z: 0.0 }];
+        confirmation.decide(&s, 12.0, &[], &PolicyConfig::default());
+        assert!(matches!(confirmation.decide(&s, 12.0, &[], &PolicyConfig::default()), Decision::Suggest { .. }));
+        assert!(matches!(confirmation.decide(&s, 14.0, &[], &PolicyConfig::default()), Decision::Commit { .. }));
+    }
+
+    #[test]
     fn no_commit_without_a_clear_lead() {
         let s = scores(&[("oceans", 2.0), ("jireh", 1.9)]);
         assert!(matches!(decide(&s, 12.0, &[], &PolicyConfig::default()), Decision::Suggest { .. }));
@@ -143,10 +221,11 @@ mod tests {
     #[test]
     fn plan_narrows_the_candidates() {
         // Off-plan "jireh" is close to "oceans" but only planned songs compete.
-        let s = scores(&[("jireh", 4.1), ("oceans", 4.0), ("promises", 1.0)]);
+        let mut s = scores(&[("jireh", 4.1), ("oceans", 4.0), ("promises", 1.0)]);
+        s.iter_mut().find(|s| s.song_id == "oceans").unwrap().similarity = 0.75;
         let d = decide(&s, 8.0, &plan(&["oceans", "promises"]), &PolicyConfig::default());
         assert_eq!(d, Decision::Commit {
-            candidate: Candidate { song_id: "oceans".into(), z: 4.0, similarity: 0.4, in_plan: true }
+            candidate: Candidate { song_id: "oceans".into(), z: 4.0, similarity: 0.75, in_plan: true }
         });
     }
 

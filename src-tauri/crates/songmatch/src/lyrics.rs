@@ -248,12 +248,28 @@ impl LyricsIndex {
 
     /// Match recent transcript text (the last sentence or two).
     pub fn search(&self, transcript: &str) -> LyricsResult {
+        self.search_with_recent(transcript, None)
+    }
+
+    /// Live matching requires evidence in the latest segment. History helps
+    /// recognise broken-up singing, but cannot keep an old song confident.
+    pub fn search_recent(&self, transcript: &str, latest: &str) -> LyricsResult {
+        self.search_with_recent(transcript, Some(words(latest).len()))
+    }
+
+    fn search_with_recent(&self, transcript: &str, recent_words: Option<usize>) -> LyricsResult {
         let none = LyricsResult { matches: Vec::new(), confident: false };
         let query_words = words(transcript);
         if query_words.len() < self.cfg.min_words {
             return none;
         }
         let query = Query::new(&query_words, |g| self.weight(g));
+        // Include one previous word when a segment is a single word, so
+        // phrases crossing transcript boundaries can still match.
+        let recent = recent_words.map(|n| {
+            let n = n.max(2).min(query_words.len());
+            Query::new(&query_words[query_words.len() - n..], |g| self.weight(g))
+        });
         let span_words = self.cfg.span_words.min(query_words.len());
         // A few common words ("I need to see") are found in some song or
         // other: until a full stretch is heard, scores count for less.
@@ -264,7 +280,16 @@ impl LyricsIndex {
             .songs
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| query.best_span(|g| s.grams.contains(&g), span_words).map(|score| (i, score * shortness)))
+            .filter_map(|(i, s)| {
+                let mut score = query.best_span(|g| s.grams.contains(&g), span_words)? * shortness;
+                if let Some(recent) = &recent {
+                    #[expect(clippy::cast_precision_loss, reason = "short transcript windows")]
+                    let shortness = (recent.n_words as f32 / self.cfg.span_words.max(1) as f32).min(1.0);
+                    let fresh = recent.best_span(|g| s.grams.contains(&g), self.cfg.span_words.min(recent.n_words))?;
+                    score = score.min(fresh * shortness);
+                }
+                Some((i, score))
+            })
             .filter(|(_, score)| *score >= self.cfg.min_score)
             .collect();
         scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| self.songs[a.0].lyrics.title.cmp(&self.songs[b.0].lyrics.title)));
@@ -282,8 +307,8 @@ impl LyricsIndex {
             .take(self.cfg.max_results)
             .map(|(i, score)| {
                 let song = &self.songs[i];
-                // Stanza and line from everything heard (talk matches no line).
-                let heard = query.all_grams();
+                // Live position follows the newest words, not an earlier stanza.
+                let heard = recent.as_ref().unwrap_or(&query).all_grams();
                 let score_of = |set: &HashSet<Gram>| heard.iter().filter(|g| set.contains(g)).map(|g| self.weight(*g)).sum::<f32>();
                 let stanza = song
                     .stanza_grams
@@ -418,7 +443,7 @@ fn best_line(lines: &[String], query: &HashSet<Gram>, weight: &dyn Fn(Gram) -> f
 }
 
 /// Keeps the last few transcript segments to match against.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct TranscriptWindow {
     segments: std::collections::VecDeque<String>,
     max_words: usize,
@@ -429,17 +454,13 @@ impl TranscriptWindow {
         Self { segments: std::collections::VecDeque::new(), max_words }
     }
 
-    /// Add a final transcript segment; returns the window's text.
+    /// Add words and retain a hard-bounded tail, including within one segment.
     pub fn push(&mut self, segment: &str) -> String {
-        self.segments.push_back(segment.trim().to_string());
-        while self.segments.len() > 1 && self.word_count() - words(&self.segments[0]).len() >= self.max_words {
+        self.segments.extend(words(segment));
+        while self.segments.len() > self.max_words {
             self.segments.pop_front();
         }
         self.text()
-    }
-
-    fn word_count(&self) -> usize {
-        self.segments.iter().map(|s| words(s).len()).sum()
     }
 
     pub fn text(&self) -> String {
@@ -574,6 +595,23 @@ mod tests {
     #[test]
     fn short_fragments_wait_for_more_words() {
         assert!(library().search("amazing grace").matches.is_empty());
+    }
+
+    #[test]
+    fn transcript_window_hard_limits_one_long_segment() {
+        let mut window = TranscriptWindow::new(24);
+        let long = (0..384).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ");
+        let result = window.push(&long);
+        assert_eq!(words(&result).len(), 24);
+        assert_eq!(words(&result)[0], "word360");
+        assert_eq!(words(&window.push("fresh words"))[0], "word362");
+    }
+
+    #[test]
+    fn transcript_limit_counts_normalized_words_not_whitespace() {
+        let mut window = TranscriptWindow::new(3);
+        assert_eq!(window.push("one-two-three-four-five"), "three four five");
+        assert_eq!(TranscriptWindow::new(0).push("anything at all"), "");
     }
 
     #[test]

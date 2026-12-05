@@ -17,7 +17,7 @@
 use crate::buffer::AudioBuffer;
 use crate::embedder::{embed_query, embed_reference, Embedder};
 use crate::library::{Library, Reference, Source};
-use crate::policy::{decide, Decision, PolicyConfig};
+use crate::policy::{Confirmation, Decision, PolicyConfig};
 use crate::{Result, SAMPLE_RATE_HZ};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,6 +81,7 @@ pub struct Matcher {
     library: Library,
     plan: Vec<String>,
     last_commit: Option<String>,
+    confirmation: Confirmation,
 }
 
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a few seconds of audio")]
@@ -107,6 +108,7 @@ impl Matcher {
             library,
             plan: Vec::new(),
             last_commit: None,
+            confirmation: Confirmation::default(),
         }
     }
 
@@ -124,11 +126,13 @@ impl Matcher {
     }
 
     pub fn set_library(&mut self, library: Library) {
+        self.confirmation.reset();
         self.library = library;
     }
 
     /// Song ids in the service plan; empty means "any song".
     pub fn set_plan(&mut self, plan: Vec<String>) {
+        self.confirmation.reset();
         self.plan = plan;
     }
 
@@ -142,6 +146,7 @@ impl Matcher {
         self.since_check = 0;
         self.quiet = 0;
         self.last_commit = None;
+        self.confirmation.reset();
     }
 
     /// Feed 16-bit PCM from the capture fan-out. Returns an update when a
@@ -182,13 +187,30 @@ impl Matcher {
         }
         let clip = self.buffer.latest(heard_s.min(self.cfg.max_query_s));
         let query = embed_query(embedder, &clip)?;
-        let decision = decide(&self.library.score(&query), heard_s, &self.plan, &self.cfg.policy);
+        let decision = self.confirmation.decide(&self.library.score(&query), heard_s, &self.plan, &self.cfg.policy);
         let mut new_commit = false;
         if let Decision::Commit { candidate } = &decision {
             new_commit = self.last_commit.as_deref() != Some(candidate.song_id.as_str());
             self.last_commit = Some(candidate.song_id.clone());
         }
         Ok(Update { heard_s, decision, new_commit })
+    }
+
+    /// Learn from a separately captured, unfiltered recording.
+    pub fn learn_from_audio(&mut self, song_id: &str, reference_id: &str, audio: &[f32], embedder: &dyn Embedder) -> Result<Option<Learned>> {
+        if audio.len() < samples(self.cfg.min_learn_s) || rms(audio) < self.cfg.silence_rms {
+            return Ok(None);
+        }
+        let reference = Reference {
+            id: reference_id.to_string(),
+            song_id: song_id.to_string(),
+            source: Source::Live,
+            embeddings: embed_reference(embedder, audio)?,
+        };
+        let dropped = self.library.learn_live(reference.clone(), self.cfg.max_live_per_song);
+        self.library.recalibrate();
+        self.confirmation.reset();
+        Ok(Some(Learned { reference, dropped }))
     }
 
     /// The operator confirmed `song_id` is playing: keep this episode's
@@ -200,15 +222,7 @@ impl Matcher {
             return Ok(None);
         }
         let audio = self.buffer.latest(self.cfg.keep_s);
-        let reference = Reference {
-            id: reference_id.to_string(),
-            song_id: song_id.to_string(),
-            source: Source::Live,
-            embeddings: embed_reference(embedder, &audio)?,
-        };
-        let dropped = self.library.learn_live(reference.clone(), self.cfg.max_live_per_song);
-        self.library.recalibrate();
-        Ok(Some(Learned { reference, dropped }))
+        self.learn_from_audio(song_id, reference_id, &audio, embedder)
     }
 }
 
@@ -306,6 +320,27 @@ mod tests {
         feed(&mut m, 0.3, 8);
         feed(&mut m, 0.0, 2);
         assert!(m.heard_seconds() > 8.0);
+    }
+
+    #[test]
+    fn operator_learning_uses_raw_audio_when_the_music_gate_resets() {
+        let mut m = matcher();
+        feed(&mut m, 0.3, 3);
+        feed(&mut m, 0.0, 5);
+        assert!(m.heard_seconds() < 10.0);
+        let raw = vec![0.3; SAMPLE_RATE * 20];
+        let learned = m.learn_from_audio("c", "raw-live", &raw, &LevelEmbedder).unwrap().unwrap();
+        assert_eq!(learned.reference.song_id, "c");
+        assert_eq!(learned.reference.source, Source::Live);
+        assert_eq!(learned.reference.embeddings.len(), 1);
+    }
+
+    #[test]
+    fn operator_learning_rejects_short_or_silent_raw_recordings() {
+        let mut m = matcher();
+        feed(&mut m, 0.3, 20);
+        assert!(m.learn_from_audio("c", "short", &vec![0.3; SAMPLE_RATE * 5], &LevelEmbedder).unwrap().is_none());
+        assert!(m.learn_from_audio("c", "silent", &vec![0.0; SAMPLE_RATE * 20], &LevelEmbedder).unwrap().is_none());
     }
 
     #[test]

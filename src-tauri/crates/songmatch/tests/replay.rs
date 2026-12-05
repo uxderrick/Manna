@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use rhema_songmatch::library::{Library, Reference, Source};
-use rhema_songmatch::policy::{decide, Decision, PolicyConfig};
+use rhema_songmatch::policy::{Confirmation, Decision, PolicyConfig};
 use rhema_songmatch::EMBED_DIM;
 use serde_json::Value;
 
@@ -41,7 +41,8 @@ fn first_commit(lib: &Library, queries: &[Vec<f32>], checkpoints: &[f32], plan: 
     if let Some(m) = std::env::var("REPLAY_MARGIN").ok().and_then(|m| m.parse().ok()) {
         cfg.margin = m;
     }
-    queries.iter().zip(checkpoints).find_map(|(q, &t)| match decide(&lib.score(q), t, plan, &cfg) {
+    let mut confirmation = Confirmation::default();
+    queries.iter().zip(checkpoints).find_map(|(q, &t)| match confirmation.decide(&lib.score(q), t, plan, &cfg) {
         Decision::Commit { candidate } => Some((t, candidate.song_id)),
         _ => None,
     })
