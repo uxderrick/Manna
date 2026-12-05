@@ -1,7 +1,7 @@
 use rhema_notes::SessionDb;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use tauri::State;
+use tauri::{Manager, State};
 
 type DbState = Mutex<SessionDb>;
 
@@ -68,10 +68,33 @@ pub fn get_song(db: State<'_, DbState>, id: String) -> Result<SongRow, String> {
         .map_err(|e| e.to_string())
 }
 
+struct SongWrite {
+    id: String,
+    source: String,
+    number: Option<i64>,
+    title: String,
+    author: Option<String>,
+    data: String,
+}
+
+/// Save once and report whether the detection index actually changed.
+fn save_record(db: &DbState, song: &SongWrite) -> Result<bool, String> {
+    let db = db.lock().map_err(|e| e.to_string())?;
+    let changed = match db.get_song(&song.id) {
+        Ok(old) => old.1 != song.source || old.3 != song.title ||
+            super::song_detection::lyrics_of(song.id.clone(), old.3, &old.5) !=
+            super::song_detection::lyrics_of(song.id.clone(), song.title.clone(), &song.data),
+        Err(rhema_notes::SessionError::Database(rusqlite::Error::QueryReturnedNoRows)) => true,
+        Err(error) => return Err(error.to_string()),
+    };
+    db.save_song(&song.id, &song.source, song.number, &song.title, song.author.as_deref(), &song.data, 0).map_err(|e| e.to_string())?;
+    Ok(changed)
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub fn save_song(
-    db: State<'_, DbState>,
+pub async fn save_song(
+    app: tauri::AppHandle,
     id: String,
     source: String,
     number: Option<i64>,
@@ -79,18 +102,42 @@ pub fn save_song(
     author: Option<String>,
     data: String,
 ) -> Result<(), String> {
-    db.lock()
-        .map_err(|e| e.to_string())?
-        .save_song(&id, &source, number, &title, author.as_deref(), &data, 0)
-        .map_err(|e| e.to_string())
+    let record = SongWrite { id, source, number, title, author, data };
+    tauri::async_runtime::spawn_blocking(move || {
+        if save_record(&app.state::<DbState>(), &record)? { super::song_detection::lyrics_changed(&app); }
+        Ok(())
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn delete_song(db: State<'_, DbState>, id: String) -> Result<(), String> {
-    db.lock()
-        .map_err(|e| e.to_string())?
-        .delete_song(&id)
-        .map_err(|e| e.to_string())
+pub async fn delete_song(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<DbState>().lock().map_err(|e| e.to_string())?.delete_song(&id).map_err(|e| e.to_string())?;
+        super::song_detection::songs_changed(&app);
+        Ok(())
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+    #[test]
+    fn presentation_settings_skip_rebuild_but_equal_length_lyric_edits_do_not() {
+        let db = Mutex::new(SessionDb::open(std::path::Path::new(":memory:")).unwrap());
+        let mut song = SongWrite { id: "s".into(), source: "custom".into(), number: None, title: "Song".into(), author: None,
+            data: r#"{"stanzas":[{"lines":["Bright stars shining in the evening sky"]}],"autoChorus":false,"lineMode":"line"}"#.into() };
+        assert!(save_record(&db, &song).unwrap());
+        song.data = song.data.replace("false", "true").replace("line\"", "stanza-pair\"");
+        assert!(!save_record(&db, &song).unwrap());
+        song.author = Some("Author".into());
+        assert!(!save_record(&db, &song).unwrap());
+        song.data = song.data.replace("Bright stars shining in the evening sky", "Gentle waves rolling on the golden sand");
+        assert!(save_record(&db, &song).unwrap());
+        song.title = "New title".into();
+        assert!(save_record(&db, &song).unwrap());
+        song.source = "sda".into();
+        assert!(save_record(&db, &song).unwrap());
+    }
 }
 
 #[derive(Serialize, Deserialize)]

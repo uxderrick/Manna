@@ -1,0 +1,11 @@
+[
+  {"at":1000,"source":"lyrics","song":"song-a","score":1,"confident":true,"evidence":"first sung phrase","top":"song-a","sure":true},
+  {"at":3000,"source":"lyrics","song":"song-b","score":0.4,"confident":false,"evidence":"unclear words","top":"song-a","sure":true},
+  {"at":7000,"source":"lyrics","song":"song-a","score":0.95,"confident":false,"evidence":"second sung phrase","top":"song-a","sure":true},
+  {"at":9000,"source":"sound","song":"song-b","score":0.9,"confident":true,"top":"song-a","sure":true},
+  {"at":14000,"source":"lyrics","song":"song-a","score":0.95,"confident":false,"evidence":"second sung phrase","top":"song-a","sure":true},
+  {"at":15500,"expire":true,"top":"song-b","sure":true},
+  {"at":18000,"expire":true,"top":null,"sure":false},
+  {"at":20000,"source":"lyrics","song":"song-c","score":1,"confident":true,"evidence":"another song begins","top":"song-c","sure":true},
+  {"at":29000,"expire":true,"top":null,"sure":false}
+]

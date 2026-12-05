@@ -33,9 +33,71 @@ fn capture_failed(error: &str, stt_active: &AtomicBool, audio_active: &AtomicBoo
     format!("Microphone input stopped. Reconnect the microphone or choose an input in Settings → Audio, then click Start to resume. {error}")
 }
 
+fn forward_audio(
+    samples: Vec<i16>,
+    observe_music: impl FnOnce(&[i16]),
+    match_sound: impl FnOnce(&[i16]),
+    ready: &AtomicBool,
+    transcription: &crossbeam_channel::Sender<Vec<i16>>,
+) -> ForwardResult {
+    if samples.is_empty() {
+        return ForwardResult::Waiting;
+    }
+    // Deliver speech first; classifier work cannot delay or mask this frame.
+    let result = forward_recognition_audio(ready, samples.clone(), transcription);
+    observe_music(&samples);
+    match_sound(&samples);
+    result
+}
+
 #[cfg(test)]
 mod startup_tests {
     use super::*;
+
+    #[test]
+    fn closed_music_gate_does_not_silence_transcription() {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let mut matched = Vec::new();
+        forward_audio(
+            vec![120, -240, 360],
+            |_| {},
+            |audio| matched.extend_from_slice(audio),
+            &AtomicBool::new(true),
+            &tx,
+        );
+        assert_eq!(rx.try_recv().unwrap(), vec![120, -240, 360]);
+        assert_eq!(matched, vec![120, -240, 360]);
+    }
+
+    #[test]
+    fn music_gate_preroll_does_not_delay_transcription() {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        forward_audio(vec![120, -240, 360], |_| {
+            assert_eq!(rx.try_recv().unwrap(), vec![120, -240, 360]);
+        }, |_| {}, &AtomicBool::new(true), &tx);
+    }
+
+    #[test]
+    fn music_classification_must_not_replace_song_audio_with_silence() {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let mut sound = Vec::new();
+        forward_audio(vec![120, -240, 360], |_| {}, |audio| sound.extend_from_slice(audio), &AtomicBool::new(true), &tx);
+        assert_eq!(rx.try_recv().unwrap(), vec![120, -240, 360]);
+        assert_eq!(sound, vec![120, -240, 360]);
+    }
+
+    #[test]
+    fn startup_readiness_does_not_mask_sound_or_queue_old_speech() {
+        let ready = AtomicBool::new(false);
+        let (tx, rx) = crossbeam_channel::bounded(2);
+        let mut sound = Vec::new();
+        assert_eq!(forward_audio(vec![1, 2], |_| {}, |pcm| sound.extend_from_slice(pcm), &ready, &tx), ForwardResult::Waiting);
+        assert!(rx.is_empty());
+        assert_eq!(sound, vec![1, 2]);
+        ready.store(true, Ordering::Release);
+        assert_eq!(forward_audio(vec![3, 4], |_| {}, |_| {}, &ready, &tx), ForwardResult::Sent);
+        assert_eq!(rx.try_recv().unwrap(), vec![3, 4]);
+    }
 
     #[tokio::test]
     async fn unavailable_microphone_fails_start_and_clears_active_flags() {
@@ -167,6 +229,9 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
                 w
             };
 
+            let song_detection: State<'_, crate::commands::song_detection::SongDetectionRuntime> = fan_app.state();
+            song_detection.reset_audio();
+
             // Start capture on THIS thread — AudioCapture stays here.
             let capture = match rhema_audio::capture::start(config, audio_tx) {
                 Ok(c) => c,
@@ -257,16 +322,23 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
                             }
                         }
 
-                        // (b) Record startup audio, but do not queue it for live recognition.
                         let samples = frame.samples.len();
-                        match forward_recognition_audio(&recognition_ready, frame.samples, &audio_send_tx) {
+                        let captured_at_ms = frame.timestamp_ms;
+                        let result = forward_audio(
+                            frame.samples,
+                            |samples| song_detection.observe_music(&fan_app, samples),
+                            |samples| song_detection.feed(samples, captured_at_ms),
+                            &recognition_ready,
+                            &audio_send_tx,
+                        );
+                        match result {
                             ForwardResult::Waiting => withheld_samples += samples as u64,
                             result => {
                                 if !startup_reported {
                                     log::info!("[AUDIO-STARTUP] withheld_before_ready_ms={}", withheld_samples * 1000 / 16000);
                                     startup_reported = true;
                                 }
-                                timing.captured(samples, frame.timestamp_ms, result == ForwardResult::Sent, audio_send_tx.len());
+                                timing.captured(samples, captured_at_ms, result == ForwardResult::Sent, audio_send_tx.len());
                             }
                         }
                     }
@@ -297,6 +369,7 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
 
             // Dropping `capture` stops the cpal stream.
             capture.stop();
+            song_detection.reset_audio();
             audio_active.store(false, Ordering::SeqCst);
             log::info!("Audio capture stopped on fanout thread");
         })

@@ -79,3 +79,15 @@ it("clears session content when leaving the session", () => {
   })
   expect(useDetectionStore.getState().detections).toEqual([])
 })
+
+it("clears song history for a different service but preserves it within the same service", async () => {
+  const { useSongMatchStore } = await import("./song-match-store")
+  const matches = useSongMatchStore.getState()
+  matches.clear()
+  matches.receive({source:"lyrics",matches:[{songId:"s",score:.9,line:"Line",stanza:0}],confident:true})
+  useSessionStore.getState().setActiveSession({...session, title:"Updated title"})
+  expect(useSongMatchStore.getState().earlier).toHaveLength(1)
+  useSessionStore.getState().setActiveSession({...session,id:2})
+  expect(useSongMatchStore.getState().earlier).toEqual([])
+  expect(useSongMatchStore.getState().bySource).toEqual({})
+})

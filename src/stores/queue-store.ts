@@ -21,6 +21,8 @@ interface PersistedQueue {
 }
 
 interface QueueState {
+  /** Explicit Go Live request; does not follow automatic slide changes. */
+  revealItemId: string | null
   items: QueueItem[]
   activeIndex: number | null
 
@@ -36,7 +38,8 @@ interface QueueState {
   enqueueSongStanza: (songId: string, stanzaId: string) => void
   jumpLiveSong: (songId: string) => void
   jumpToSongNumber: (num: number) => void
-  presentSongLive: (songId: string) => void
+  /** Queue the song and show it live, from its first slide or `startSlide` (an index into its slides). */
+  presentSongLive: (songId: string, startSlide?: number) => void
   enqueueImage: (input: { url: string; label: string; thumbnailUrl?: string; mediaType?: "video" | "youtube"; provider: Extract<QueueItem, { kind: "image" }>["provider"] }) => void
   presentImageLive: (input: { url: string; label: string; thumbnailUrl?: string; mediaType?: "video" | "youtube"; provider: Extract<QueueItem, { kind: "image" }>["provider"] }) => void
 }
@@ -50,6 +53,7 @@ function newQueueId(): string {
 }
 
 export const useQueueStore = create<QueueState>((set, get) => ({
+  revealItemId: null,
   items: [],
   activeIndex: null,
 
@@ -107,7 +111,7 @@ export const useQueueStore = create<QueueState>((set, get) => ({
     }),
   setActive: (activeIndex) => set({ activeIndex }),
   replaceQueueState: (next) => set(next),
-  clearQueue: () => set({ items: [], activeIndex: null }),
+  clearQueue: () => set({ items: [], activeIndex: null, revealItemId: null }),
   updateVerseHighlights: (id, highlights) => set((state) => ({
     items: state.items.map((item) => {
       if (item.id !== id || item.kind !== "verse") return item
@@ -208,15 +212,16 @@ export const useQueueStore = create<QueueState>((set, get) => ({
     })
   },
 
-  presentSongLive: (songId) => {
+  presentSongLive: (songId, startSlide = 0) => {
     const startLen = get().items.length
     get().enqueueSong(songId)
     const after = get().items.length
     if (after === startLen) return
-    set({ activeIndex: startLen })
+    const start = startLen + Math.min(Math.max(0, startSlide), after - startLen - 1)
+    set({ activeIndex: start, revealItemId: get().items[start]?.id ?? null })
 
-    // Render first stanza straight to live output.
-    const firstItem = get().items[startLen]
+    // Render the starting stanza straight to live output.
+    const firstItem = get().items[start]
     if (!firstItem || firstItem.kind !== "song-stanza") return
     void (async () => {
       const [{ useBroadcastStore }, { songStanzaToRenderData }] = await Promise.all([

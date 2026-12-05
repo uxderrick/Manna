@@ -70,5 +70,7 @@ scripts/hymnals/.cache/
 /artifacts/
 __pycache__/
 
+# Song-detection research audio (copyrighted; local only, never commit)
+/songs/
 # Church-specific artwork belongs to the device, not the public installer.
 /.private-church-assets/

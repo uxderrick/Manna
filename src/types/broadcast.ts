@@ -44,6 +44,9 @@ export interface WordHitBox {
 }
 
 export interface VerseRenderData {
+  /** Internal identity of the song slide actually sent live. */
+  songId?: string
+  queueItemId?: string
   timing?: import("@/lib/detection-timing").DetectionTiming
   hideReference?: boolean
   reference: string

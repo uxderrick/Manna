@@ -1,0 +1,44 @@
+{
+  "songs": [
+    {
+      "song_id": "song-a",
+      "title": "Song A",
+      "stanzas": [
+        [
+          "Bright stars shining in the evening sky"
+        ]
+      ],
+      "preferred": true
+    },
+    {
+      "song_id": "song-b",
+      "title": "Song B",
+      "stanzas": [
+        [
+          "Gentle waves rolling on the golden sand"
+        ]
+      ],
+      "preferred": true
+    }
+  ],
+  "transcripts": [
+    {
+      "text": "bright stars shining in the evening sky",
+      "expected": "song-a"
+    },
+    {
+      "text": "gentle waves rolling on the golden sand",
+      "expected": "song-b"
+    },
+    {
+      "text": "bright stars shining in the evening sky",
+      "expected": "song-a",
+      "reset": true
+    }
+  ],
+  "negative": [
+    {
+      "text": "please check the microphone settings before the meeting"
+    }
+  ]
+}
