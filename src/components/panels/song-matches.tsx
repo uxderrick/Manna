@@ -1,114 +1,20 @@
+import { useEffect } from "react"
+import { SongMatchCard } from "./song-matches/(components)/song-match-card"
 import { invoke } from "@tauri-apps/api/core"
 import { open } from "@tauri-apps/plugin-dialog"
 import { toast } from "sonner"
-import { MusicIcon, PlayIcon, PlusIcon, RadioIcon } from "lucide-react"
+import { MusicIcon, PlayIcon, RadioIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { ConfidenceDot } from "@/components/ui/confidence-dot"
 import { useTauriEvent } from "@/hooks/use-tauri-event"
 import { presentSongSlide, useSongFollow } from "@/hooks/use-song-follow"
-import { expandSong } from "@/lib/song-expand"
-import { activeSongId, positionStanzas, slideFor, stanzaLabel, type FollowMode } from "@/lib/song-follow"
+import { isLiveSongOutput, positionStanzas, stanzaLabel, type FollowMode } from "@/lib/song-follow"
 import { useBroadcastStore } from "@/stores/broadcast-store"
-import type { QueueItem, Song } from "@/types"
 import { useQueueStore, useSongStore, useTranscriptStore } from "@/stores"
 import {
   mergeSongMatches,
   useSongMatchStore,
-  type MergedSongMatch,
   type SongMatchesPayload,
-  type SongMatchSource,
 } from "@/stores/song-match-store"
-
-const SOURCE_STYLE: Record<SongMatchSource, { className: string; label: string; title: string }> = {
-  lyrics: { className: "bg-blue-500/15 text-blue-600", label: "Lyrics", title: "Matched from the words being sung" },
-  sound: { className: "bg-amber-500/15 text-amber-600", label: "Sound", title: "Matched from the music itself" },
-}
-
-function SongMatchCard({ match, earlier = false }: { match: MergedSongMatch; earlier?: boolean }) {
-  const song = useSongStore((s) => s.songs.find((x) => x.id === match.songId))
-  const presentSongLive = useQueueStore((s) => s.presentSongLive)
-  const enqueueSong = useQueueStore((s) => s.enqueueSong)
-  const soundOn = useSongMatchStore((s) => s.status?.sound ?? false)
-  if (!song) return null
-
-  const goLive = () => {
-    presentSongLive(song.id, startSlide(song, match))
-    // The operator confirmed it: learn from what was just heard so this
-    // song is recognised sooner next time.
-    if (soundOn) void invoke("confirm_detected_song", { songId: song.id }).catch(() => {})
-  }
-
-  return (
-    <div className="p-1.5">
-      <div
-        onDoubleClick={goLive}
-        title="Double-click to go live"
-        className={`select-none rounded-xl border p-3 transition-colors hover:border-primary/40 ${earlier ? "border-border bg-surface-elevated opacity-60 hover:opacity-100" : match.confident ? "border-primary/50 bg-primary/5" : "border-border bg-surface-elevated"}`}
-      >
-        <div className="flex items-center gap-2">
-          <ConfidenceDot confidence={match.confident ? 0.95 : Math.min(0.79, 0.4 + match.score)} />
-          {match.sources.map((source) => (
-            <span
-              key={source}
-              title={SOURCE_STYLE[source].title}
-              className={`rounded px-1.5 py-0.5 text-[0.5625rem] font-medium uppercase tracking-wider ${SOURCE_STYLE[source].className}`}
-            >
-              {SOURCE_STYLE[source].label}
-            </span>
-          ))}
-          <span className="min-w-0 truncate text-sm font-semibold text-foreground">{song.title}</span>
-          <span className="text-[0.625rem] tabular-nums text-muted-foreground">{Math.round(match.score * 100)}%</span>
-          {match.confident && !earlier && (
-            <span className="ml-auto rounded-full bg-primary px-1.5 py-0.5 text-[0.5625rem] font-semibold uppercase tracking-wider text-primary-foreground">
-              Likely
-            </span>
-          )}
-        </div>
-        {match.line && (
-          <p className="mt-1 line-clamp-2 font-serif text-sm leading-relaxed text-muted-foreground">{match.line}</p>
-        )}
-        <div className="mt-2 flex gap-1.5">
-          <Button
-            size="xs"
-            className="gap-1 rounded-full px-2.5 text-[10px]"
-            onClick={(e) => {
-              e.stopPropagation()
-              goLive()
-            }}
-          >
-            <PlayIcon className="size-2.5" />
-            Go Live
-          </Button>
-          <Button
-            variant="outline"
-            size="xs"
-            className="gap-1 rounded-full px-2.5 text-[10px]"
-            onClick={(e) => {
-              e.stopPropagation()
-              enqueueSong(song.id)
-            }}
-          >
-            <PlusIcon className="size-2.5" />
-            Add to Queue
-          </Button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-/** The slide of `song` the match points at (its stanza and line), from the song's start. */
-function startSlide(song: Song, match: MergedSongMatch): number {
-  if (match.stanza === null) return 0
-  const stanza = positionStanzas(song)[match.stanza]
-  if (!stanza) return 0
-  const line = Math.max(0, stanza.lines.indexOf(match.line ?? ""))
-  // The song's slides as presenting it will queue them.
-  const slides = expandSong(song).map(
-    (e, i) => ({ kind: "song-stanza", id: String(i), songId: song.id, stanzaId: e.stanzaRefId, expandedIndex: i }) as QueueItem,
-  )
-  return slideFor(slides, 0, song, { stanza: match.stanza, line }, false) ?? 0
-}
 
 const FOLLOW_MODES: Array<{ mode: FollowMode; label: string; title: string }> = [
   { mode: "auto", label: "Auto", title: "Move the slides as the song is sung" },
@@ -118,14 +24,14 @@ const FOLLOW_MODES: Array<{ mode: FollowMode; label: string; title: string }> = 
 
 /** The song on screen, where the singing is in it, and how slides follow it. */
 function FollowBar() {
-  const isLive = useBroadcastStore((s) => s.isLive)
-  const songId = useQueueStore((s) => activeSongId(s.items, s.activeIndex))
+  const active = useQueueStore((s) => s.activeIndex === null ? undefined : s.items[s.activeIndex])
+  const songId = useBroadcastStore((s) => isLiveSongOutput(s, active) ? active.songId : null)
   const song = useSongStore((s) => (songId ? s.songs.find((x) => x.id === songId) : undefined))
   const follow = useSongMatchStore((s) => s.follow)
   const position = useSongMatchStore((s) => s.position)
   const suggestion = useSongMatchStore((s) => s.suggestion)
   const suggested = useQueueStore((s) => (suggestion === null ? undefined : s.items[suggestion]))
-  if (!isLive || !song) return null
+  if (!song) return null
   const sung = position?.songId === song.id ? positionStanzas(song)[position.stanza] : undefined
   return (
     <div className="flex flex-col gap-1.5 border-b border-border bg-primary/5 px-3 py-2 text-[0.625rem]">
@@ -209,9 +115,9 @@ function StatusLine() {
       )}
       {" · "}
       {status.gate ? (
-        <span title="Only singing and music are transcribed; talk is left out">singing only</span>
+        <span title="Music activity is detected; microphone audio stays intact">music activity on</span>
       ) : (
-        <span title={status.gateNote ?? undefined}>all audio</span>
+        <span title={status.gateNote ?? undefined}>music activity off</span>
       )}
       {" · "}
       <button
@@ -230,6 +136,12 @@ export function SongMatches() {
   const bySource = useSongMatchStore((s) => s.bySource)
   const earlierAll = useSongMatchStore((s) => s.earlier)
   const isTranscribing = useTranscriptStore((s) => s.isTranscribing)
+  useEffect(() => {
+    // Results also expire when audio produces no further match events.
+    useSongMatchStore.getState().expire()
+    const timer = setInterval(() => useSongMatchStore.getState().expire(), 1_000)
+    return () => clearInterval(timer)
+  }, [])
   useTauriEvent<SongMatchesPayload>("song_matches", (payload) => {
     useSongMatchStore.getState().receive(payload)
   })
@@ -237,7 +149,8 @@ export function SongMatches() {
   // song. The song on screen stays current.
   useTauriEvent<null>("song_matches_idle", () => {
     const { items, activeIndex } = useQueueStore.getState()
-    const live = useBroadcastStore.getState().isLive ? activeSongId(items, activeIndex) : null
+    const item = activeIndex === null ? undefined : items[activeIndex]
+    const live = isLiveSongOutput(useBroadcastStore.getState(), item) ? item.songId : null
     useSongMatchStore.getState().putAside(live)
   })
   useSongFollow()
