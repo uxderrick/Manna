@@ -40,6 +40,9 @@ export interface WordHitBox {
 }
 
 export interface VerseRenderData {
+  /** Internal identity of the song slide actually sent live. */
+  songId?: string
+  queueItemId?: string
   hideReference?: boolean
   reference: string
   segments: VerseSegment[]

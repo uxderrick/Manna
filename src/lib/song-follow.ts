@@ -1,4 +1,4 @@
-import type { QueueItem, Song, SongStanza } from "@/types"
+import type { QueueItem, Song, SongStanza, VerseRenderData, NotesSlide } from "@/types"
 
 /** Where the singing is in the song on screen (backend `song_position`). */
 export interface SongPosition {
@@ -101,4 +101,28 @@ export function shouldMove(target: number, active: number, previousTarget: numbe
   if (target === active) return false
   if (target > active) return true
   return previousTarget === target
+}
+
+/** Only follow the queue slide that is actually visible on the output. */
+export function isLiveSongOutput(
+  output: {
+    isLive: boolean
+    outputHidden: boolean
+    blankLogo: boolean
+    fullscreenImage: unknown
+    liveNotes: NotesSlide | null
+    liveVerse: VerseRenderData | null
+  },
+  item: QueueItem | undefined
+): item is SongSlide {
+  return (
+    item?.kind === "song-stanza" &&
+    output.isLive &&
+    !output.outputHidden &&
+    !output.blankLogo &&
+    !output.fullscreenImage &&
+    !output.liveNotes &&
+    output.liveVerse?.songId === item.songId &&
+    output.liveVerse.queueItemId === item.id
+  )
 }

@@ -18,6 +18,8 @@ export function songStanzaToRenderData(
 ): VerseRenderData | null {
   if (!song) return null
   return {
+    songId: item.songId,
+    queueItemId: item.id,
     reference: item.reference,
     hideReference: true,
     segments: [{ text: capitalizeSongLyrics(item.text) }],

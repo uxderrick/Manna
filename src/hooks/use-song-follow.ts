@@ -2,7 +2,13 @@ import { useEffect, useRef } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { useTauriEvent } from "@/hooks/use-tauri-event"
 import { songStanzaToRenderData } from "@/lib/song-to-render"
-import { activeSongId, shouldMove, slideFor, type SongPosition } from "@/lib/song-follow"
+import {
+  activeSongId,
+  isLiveSongOutput,
+  shouldMove,
+  slideFor,
+  type SongPosition,
+} from "@/lib/song-follow"
 import { useBroadcastStore } from "@/stores/broadcast-store"
 import { useQueueStore } from "@/stores/queue-store"
 import { useSongMatchStore } from "@/stores/song-match-store"
@@ -20,7 +26,10 @@ export function presentSongSlide(index: number): void {
   if (item?.kind !== "song-stanza") return
   followerIndex = index
   useQueueStore.getState().setActive(index)
-  const render = songStanzaToRenderData(item, useSongStore.getState().getSong(item.songId))
+  const render = songStanzaToRenderData(
+    item,
+    useSongStore.getState().getSong(item.songId)
+  )
   if (!render) return
   useBroadcastStore.getState().setPreviewVerse(render)
   useBroadcastStore.getState().goLive()
@@ -32,9 +41,12 @@ export function presentSongSlide(index: number): void {
  * next slide (suggest), or does nothing (off). Mount once, in songs mode.
  */
 export function useSongFollow(): void {
-  const isLive = useBroadcastStore((s) => s.isLive)
-  const liveSong = useQueueStore((s) => activeSongId(s.items, s.activeIndex))
-  const followed = isLive ? liveSong : null
+  const active = useQueueStore((s) =>
+    s.activeIndex === null ? undefined : s.items[s.activeIndex]
+  )
+  const followed = useBroadcastStore((s) =>
+    isLiveSongOutput(s, active) ? active.songId : null
+  )
 
   useEffect(() => {
     useSongMatchStore.getState().setSuggestion(null)
@@ -42,10 +54,17 @@ export function useSongFollow(): void {
     invoke("set_followed_song", { songId: followed }).catch(() => {})
   }, [followed])
   // Leaving songs mode (unmount): stop following.
-  useEffect(() => () => void invoke("set_followed_song", { songId: null }).catch(() => {}), [])
+  useEffect(
+    () => () =>
+      void invoke("set_followed_song", { songId: null }).catch(() => {}),
+    []
+  )
 
   const manualAt = useRef(0)
   const previousTarget = useRef<number | null>(null)
+  useEffect(() => {
+    previousTarget.current = null
+  }, [followed])
   useEffect(
     () =>
       useQueueStore.subscribe((state, prev) => {
@@ -53,27 +72,44 @@ export function useSongFollow(): void {
         if (state.activeIndex !== followerIndex) manualAt.current = Date.now()
         useSongMatchStore.getState().setSuggestion(null)
       }),
-    [],
+    []
   )
 
   useTauriEvent<SongPosition>("song_position", (position) => {
-    const matches = useSongMatchStore.getState()
-    const { items, activeIndex } = useQueueStore.getState()
-    if (activeIndex === null || activeSongId(items, activeIndex) !== position.songId) return
-    matches.setPosition(position)
-    if (!position.confident || matches.follow === "off") return
-    const song = useSongStore.getState().getSong(position.songId)
-    if (!song) return
-    const target = slideFor(items, activeIndex, song, position)
-    if (target === null) return
-    const move = shouldMove(target, activeIndex, previousTarget.current)
-    previousTarget.current = target
-    if (!move) return
-    if (matches.follow === "suggest") {
-      matches.setSuggestion(target)
-      return
+    const control = {
+      manualAt: manualAt.current,
+      previousTarget: previousTarget.current,
     }
-    if (Date.now() - manualAt.current < MANUAL_PAUSE_MS) return
-    presentSongSlide(target)
+    applySongPosition(position, control)
+    previousTarget.current = control.previousTarget
   })
+}
+
+export function applySongPosition(
+  position: SongPosition,
+  control: { manualAt: number; previousTarget: number | null }
+): void {
+  const matches = useSongMatchStore.getState()
+  const { items, activeIndex } = useQueueStore.getState()
+  if (
+    activeIndex === null ||
+    activeSongId(items, activeIndex) !== position.songId ||
+    !isLiveSongOutput(useBroadcastStore.getState(), items[activeIndex])
+  )
+    return
+  matches.setPosition(position)
+  if (!position.confident || matches.follow === "off") return
+  const song = useSongStore.getState().getSong(position.songId)
+  if (!song) return
+  const target = slideFor(items, activeIndex, song, position)
+  if (target === null) return
+  const move = shouldMove(target, activeIndex, control.previousTarget)
+  control.previousTarget = target
+  if (!move) return
+  if (matches.follow === "suggest") {
+    matches.setSuggestion(target)
+    return
+  }
+  if (Date.now() - control.manualAt < MANUAL_PAUSE_MS) return
+  presentSongSlide(target)
 }
