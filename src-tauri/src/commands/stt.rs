@@ -374,7 +374,9 @@ pub async fn start_transcription(
                         // This makes detection feel instant for verbose forms
                         // like "Psalm chapter 2 verse 3" that take longer to
                         // finalize than compact "Psalm 2:3".
-                        if !crate::commands::song_detection::songs_mode(&event_app) {
+                        if crate::commands::song_detection::songs_mode(&event_app) {
+                            crate::commands::song_detection::on_partial_transcript(&event_app, &transcript);
+                        } else {
                             run_direct_detection(&event_app, &transcript);
                         }
                     }

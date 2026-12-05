@@ -13,9 +13,9 @@
 //!   against every song's lyrics ([`on_transcript`]). Both emit
 //!   [`EVENT_SONG_MATCHES`] with the best candidates.
 //!
-//! In songs mode a singing gate ([`SongDetectionRuntime::gate_for_speech`])
-//! sits between the microphone and speech recognition: only singing and
-//! music get through, talk is replaced with silence.
+//! In songs mode music activity ([`SongDetectionRuntime::observe_music`])
+//! controls idle handling. Both speech recognition and sound matching receive
+//! intact microphone audio: masking breaks the audio embedding distribution.
 //!
 //! The models (CLEWS `clews_int8.onnx`, about 208 MB; `YAMNet`
 //! `yamnet.onnx`, 16 MB, for the gate) are not bundled yet. They are looked
@@ -26,8 +26,13 @@
     reason = "Tauri command extractors require pass-by-value"
 )]
 
+mod learning;
+mod lyrics_cache;
+use lyrics_cache::LyricsCache;
+use learning::Learning;
+
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::{Receiver, Sender, TrySendError};
@@ -37,7 +42,7 @@ use rhema_songmatch::gate::{GateConfig, SingingGate, SoundClassifier};
 use rhema_songmatch::library::{Library, Reference, Source};
 use rhema_songmatch::listener::{Learned, ListenerConfig, Matcher, Update};
 use rhema_songmatch::pack::{loose_title_key, title_key, SongPack};
-use rhema_songmatch::lyrics::{LyricsConfig, LyricsIndex, Position, SongLyrics, TranscriptWindow};
+use rhema_songmatch::lyrics::{Position, SongLyrics, TranscriptWindow};
 use rhema_songmatch::policy::{Candidate, Decision, PolicyConfig};
 use rhema_songmatch::{EMBED_DIM, SAMPLE_RATE_HZ};
 use serde::Serialize;
@@ -74,11 +79,12 @@ const IDLE_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 type DbState = Mutex<SessionDb>;
 
 enum Msg {
-    Audio(Vec<i16>),
+    Audio(Vec<i16>, u64),
     Plan(Vec<String>),
     Reset,
+    Followed { previous: Option<String>, next: Option<String> },
     Reload(Library),
-    Learn { song_id: String, reference_id: String, reply: Sender<Result<Option<Learned>, String>> },
+    Learn { song_id: String, reference_id: String, not_before_ms: u64, reply: Sender<Result<Option<Learned>, String>> },
 }
 
 struct Engine {
@@ -95,10 +101,10 @@ pub struct SongDetectionRuntime {
     /// Every song's lyrics, with the songs' stamp it was built from. Kept
     /// when songs mode is switched off: rebuilding takes seconds in a
     /// development build, and is only needed when the songs change.
-    lyrics: Mutex<Option<(String, LyricsIndex)>>,
+    lyrics: LyricsCache,
     window: Mutex<TranscriptWindow>,
-    /// Lets only singing and music through to speech recognition in songs
-    /// mode (`None` when its model is missing: everything goes through).
+    lyric_turn: AtomicU64,
+    /// Music activity for idle handling; it never masks model inputs.
     gate: Mutex<Option<SingingGate>>,
     idle: Mutex<Idle>,
     /// The song on screen, followed verse by verse.
@@ -120,8 +126,9 @@ impl Default for SongDetectionRuntime {
             listening: AtomicBool::new(false),
             engine: Mutex::new(None),
             songs_mode: AtomicBool::new(false),
-            lyrics: Mutex::new(None),
+            lyrics: LyricsCache::default(),
             window: Mutex::new(TranscriptWindow::new(LYRICS_WINDOW_WORDS)),
+            lyric_turn: AtomicU64::new(1),
             gate: Mutex::new(None),
             idle: Mutex::new(Idle::default()),
             followed: Mutex::new(None),
@@ -133,43 +140,44 @@ impl Default for SongDetectionRuntime {
 impl SongDetectionRuntime {
     /// Hand a capture frame to the matcher. Never blocks: when the engine is
     /// busy or off, the frame is dropped.
-    pub fn feed(&self, pcm: &[i16]) {
+    pub fn feed(&self, pcm: &[i16], captured_at_ms: u64) {
         if !self.listening.load(Ordering::Relaxed) {
             return;
         }
         if let Ok(guard) = self.engine.try_lock() {
             if let Some(engine) = guard.as_ref() {
-                if let Err(TrySendError::Full(_)) = engine.tx.try_send(Msg::Audio(pcm.to_vec())) {
+                if let Err(TrySendError::Full(_)) = engine.tx.try_send(Msg::Audio(pcm.to_vec(), captured_at_ms)) {
                     log::debug!("[SONG] matcher behind; frame dropped");
                 }
             }
         }
     }
 
-    /// The audio speech recognition should hear. Outside songs mode, or
-    /// without the gate's model, that is `pcm` unchanged. In songs mode,
-    /// talk and noise are replaced with silence and the audio runs about a
-    /// second behind (so the gate can open just before a line starts).
-    /// Called from the capture thread for every frame.
-    pub fn gate_for_speech(&self, app: &AppHandle, pcm: Vec<i16>) -> Vec<i16> {
+    /// A new recording must not learn from audio left over from an old one.
+    pub fn reset_audio(&self) {
+        self.lyric_turn.fetch_add(1, Ordering::Relaxed);
+        self.send(Msg::Reset);
+    }
+
+    /// Track music activity without masking the recording sent to either model.
+    pub fn observe_music(&self, app: &AppHandle, pcm: &[i16]) {
         if !self.songs_mode.load(Ordering::Relaxed) {
-            return pcm;
+            return;
         }
-        let Ok(mut guard) = self.gate.lock() else { return pcm };
-        let Some(gate) = guard.as_mut() else { return pcm };
+        let Ok(mut guard) = self.gate.lock() else { return };
+        let Some(gate) = guard.as_mut() else { return };
         let was_open = gate.is_open();
-        let out = gate.push(&pcm);
+        let _ = gate.push(pcm);
         let open = gate.is_open();
         drop(guard);
         if open != was_open {
-            log::info!("[SONG] singing gate {}", if open { "open" } else { "closed" });
+            log::info!("[SONG] music activity {}", if open { "present" } else { "quiet" });
         }
         if open {
             self.heard();
         } else if self.quiet_for(IDLE_AFTER) {
             self.put_aside(app);
         }
-        out
     }
 
     fn heard(&self) {
@@ -232,6 +240,32 @@ pub struct SongMatchItem {
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct MatchTiming {
+    pub event_id: u64,
+    pub emitted_at_ms: u64,
+    pub lookup_ms: f64,
+    pub stage: &'static str,
+}
+
+fn diagnostics_flag(value: Option<&str>) -> bool { value == Some("1") }
+
+fn diagnostics_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| diagnostics_flag(std::env::var("MANNA_SONG_DIAGNOSTICS").ok().as_deref()))
+}
+
+fn match_timing(started: std::time::Instant, stage: &'static str) -> MatchTiming {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    MatchTiming {
+        event_id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        emitted_at_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis().try_into().unwrap_or(u64::MAX),
+        lookup_ms: started.elapsed().as_secs_f64() * 1000.0,
+        stage,
+    }
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct SongMatchesPayload {
     /// `lyrics` or `sound`.
     pub source: &'static str,
@@ -239,6 +273,14 @@ pub struct SongMatchesPayload {
     pub matches: Vec<SongMatchItem>,
     /// The first match is confident enough to present.
     pub confident: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finalized: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing: Option<MatchTiming>,
 }
 
 fn sound_score(c: &Candidate) -> f32 {
@@ -251,7 +293,7 @@ fn sound_score(c: &Candidate) -> f32 {
 fn sound_payload(update: &Update) -> Option<SongMatchesPayload> {
     let Decision::Commit { candidate } = &update.decision else { return None };
     let item = SongMatchItem { song_id: candidate.song_id.clone(), score: sound_score(candidate), stanza: None, line: None };
-    Some(SongMatchesPayload { source: "sound", matches: vec![item], confident: true })
+    Some(SongMatchesPayload { source: "sound", matches: vec![item], confident: true, evidence: None, finalized: None, turn_id: None, timing: None })
 }
 
 #[derive(Serialize)]
@@ -375,23 +417,51 @@ fn to_stored(reference: &Reference) -> SongFingerprint {
 
 fn run_worker(app: AppHandle, embedder: Arc<dyn Embedder>, library: Library, rx: Receiver<Msg>) {
     let mut matcher = Matcher::new(library, ListenerConfig::default());
-    for msg in rx {
+    let mut learning: Option<Learning> = None;
+    loop {
+        if learning.as_ref().is_some_and(|job| job.expired(std::time::Instant::now())) {
+            learning.take().unwrap().finish(Err("No complete recording received within 30 seconds.".into()));
+        }
+        let msg = match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+            Ok(msg) => msg,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+        };
         match msg {
-            Msg::Audio(pcm) => match matcher.push_i16(&pcm, embedder.as_ref()) {
+            Msg::Audio(pcm, captured_at_ms) => {
+                if learning.as_mut().is_some_and(|job| job.push_frame(&pcm, captured_at_ms)) {
+                    let job = learning.take().unwrap();
+                    let result = matcher.learn_from_audio(&job.song_id, &job.reference_id, &job.audio, embedder.as_ref()).map_err(|e| e.to_string());
+                    job.finish(result);
+                }
+                let started = std::time::Instant::now();
+                match matcher.push_i16(&pcm, embedder.as_ref()) {
                 Ok(Some(update)) => {
-                    if let Some(payload) = sound_payload(&update) {
+                    let timing = diagnostics_enabled().then(|| match_timing(started, "sound"));
+                    if let Some(timing) = &timing { log::info!("[SONG-PERF] sound event_id={} epoch_ms={} lookup_ms={:.2} heard_s={:.2} queued_frames={} decision={:?}", timing.event_id, timing.emitted_at_ms, timing.lookup_ms, update.heard_s, rx.len(), update.decision); }
+                    if let Some(mut payload) = sound_payload(&update) {
+                        payload.timing = timing;
                         let _ = app.emit(EVENT_SONG_MATCHES, payload);
                     }
                 }
                 Ok(None) => {}
                 Err(e) => log::warn!("[SONG] check failed: {e}"),
+                }
             },
             Msg::Plan(plan) => matcher.set_plan(plan),
-            Msg::Reset => matcher.reset(),
+            Msg::Reset => {
+                matcher.reset();
+                if let Some(job) = learning.take() { job.finish(Err("Recording or song detection stopped.".into())); }
+            },
             Msg::Reload(library) => matcher.set_library(library),
-            Msg::Learn { song_id, reference_id, reply } => {
-                let result = matcher.learn(&song_id, &reference_id, embedder.as_ref()).map_err(|e| e.to_string());
-                let _ = reply.send(result);
+            Msg::Followed { previous, next } => {
+                if learning.as_ref().is_some_and(|job| job.changed_song(previous.as_deref(), next.as_deref())) {
+                    learning.take().unwrap().finish(Err("The live song changed before learning finished.".into()));
+                }
+            }
+            Msg::Learn { song_id, reference_id, not_before_ms, reply } => {
+                if let Some(job) = learning.take() { job.finish(Err("Replaced by a new learning request.".into())); }
+                learning = Some(Learning::new(song_id, reference_id, reply, std::time::Instant::now(), not_before_ms));
             }
         }
     }
@@ -483,17 +553,24 @@ pub fn reset_song_detection(runtime: State<'_, SongDetectionRuntime>) {
 }
 
 /// The operator confirmed `song_id` is being sung: learn from what was
-/// heard so the song is recognised sooner next time. Returns whether a
+/// captured after confirmation so the previous song is not enrolled. Returns whether a
 /// fingerprint was kept (too little audio keeps nothing).
 #[tauri::command]
 pub async fn confirm_detected_song(app: AppHandle, song_id: String) -> Result<bool, String> {
     let runtime = app.state::<SongDetectionRuntime>();
-    if !runtime.is_loaded() {
+    if !runtime.is_loaded() || !runtime.listening.load(Ordering::Relaxed) {
         return Ok(false);
+    }
+    {
+        let state = app.state::<Mutex<crate::state::AppState>>();
+        if !state.lock().map_err(|e| e.to_string())?.stt_active.load(Ordering::Relaxed) {
+            return Err("Start transcription before learning a sound reference.".into());
+        }
     }
     let (reply, answer) = crossbeam_channel::bounded(1);
     let reference_id = format!("live-{}", uuid::Uuid::new_v4());
-    if !runtime.send(Msg::Learn { song_id, reference_id, reply }) {
+    let not_before_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis().try_into().unwrap_or(u64::MAX);
+    if !runtime.send(Msg::Learn { song_id, reference_id, not_before_ms, reply }) {
         return Ok(false);
     }
     let learned = tauri::async_runtime::spawn_blocking(move || answer.recv().map_err(|e| e.to_string()))
@@ -506,6 +583,7 @@ pub async fn confirm_detected_song(app: AppHandle, song_id: String) -> Result<bo
         db.save_song_fingerprint(&to_stored(&learned.reference)).map_err(|e| e.to_string())?;
         db.delete_song_fingerprints(&learned.dropped).map_err(|e| e.to_string())?;
     }
+    log::info!("[SONG] sound reference saved: {} for {}", learned.reference.id, learned.reference.song_id);
     changed(&app);
     Ok(true)
 }
@@ -721,6 +799,22 @@ pub fn songs_changed(app: &AppHandle) {
     }
 }
 
+/// Saving can change lyrics without changing the count, timestamp or byte length.
+fn refresh_lyrics(runtime: &SongDetectionRuntime, db: &DbState) -> Result<(), String> {
+    if runtime.songs_mode.load(Ordering::Relaxed) {
+        runtime.lyrics.refresh(true, || load_lyrics(db))?;
+    } else {
+        runtime.lyrics.invalidate()?;
+    }
+    Ok(())
+}
+
+pub fn lyrics_changed(app: &AppHandle) {
+    if let Err(error) = refresh_lyrics(&app.state::<SongDetectionRuntime>(), &app.state::<DbState>()) {
+        log::warn!("[SONG] lyrics refresh failed: {error}");
+    }
+}
+
 // ── Songs mode (lyrics + sound) ─────────────────────────────────────
 
 /// A song's lyrics from its stored JSON (`stanzas`, then `chorus` last).
@@ -743,31 +837,19 @@ const BUNDLED_HYMNALS: [&str; 4] = ["ghs", "mhb", "sankey", "sda"];
 /// Make sure the lyrics index matches the songs (rebuilt only when they
 /// changed). Returns how many songs it holds.
 fn ensure_lyrics(runtime: &SongDetectionRuntime, db: &DbState) -> Result<usize, String> {
-    let stamp = db.lock().map_err(|e| e.to_string())?.songs_stamp().map_err(|e| e.to_string())?;
-    let mut slot = runtime.lyrics.lock().map_err(|e| e.to_string())?;
-    if let Some((built, index)) = slot.as_ref() {
-        if *built == stamp {
-            return Ok(index.len());
-        }
-    }
-    let started = std::time::Instant::now();
-    let index = build_lyrics(db)?;
-    let songs = index.len();
-    log::info!("[SONG] lyrics index: {songs} songs in {:.1} s", started.elapsed().as_secs_f32());
-    *slot = Some((stamp, index));
-    Ok(songs)
+    runtime.lyrics.refresh(false, || load_lyrics(db))
 }
 
-fn build_lyrics(db: &DbState) -> Result<LyricsIndex, String> {
-    let rows = db.lock().map_err(|e| e.to_string())?.list_songs().map_err(|e| e.to_string())?;
-    let songs = rows
-        .into_iter()
-        .filter_map(|r| {
-            let own = !BUNDLED_HYMNALS.contains(&r.1.as_str());
-            lyrics_of(r.0, r.3, &r.5).map(|l| SongLyrics { preferred: own, ..l })
-        })
-        .collect();
-    Ok(LyricsIndex::new(songs, LyricsConfig::default()))
+fn load_lyrics(db: &DbState) -> Result<(String, Vec<SongLyrics>), String> {
+    let db = db.lock().map_err(|e| e.to_string())?;
+    let stamp = db.songs_stamp().map_err(|e| e.to_string())?;
+    let rows = db.list_songs().map_err(|e| e.to_string())?;
+    drop(db);
+    let songs = rows.into_iter().filter_map(|r| {
+        let own = !BUNDLED_HYMNALS.contains(&r.1.as_str());
+        lyrics_of(r.0, r.3, &r.5).map(|l| SongLyrics { preferred: own, ..l })
+    }).collect();
+    Ok((stamp, songs))
 }
 
 #[derive(Serialize)]
@@ -782,7 +864,7 @@ pub struct SongModeStatus {
     pub sound_note: Option<String>,
     /// Songs with a recording (sound fingerprint).
     pub sound_songs: usize,
-    /// Only singing and music reach speech recognition.
+    /// Music activity classification is available.
     pub gate: bool,
     /// Why the singing gate is off.
     pub gate_note: Option<String>,
@@ -822,8 +904,10 @@ pub async fn set_song_mode(app: AppHandle, enabled: bool) -> Result<SongModeStat
             gate_note: None,
         });
     }
-    let lyrics_songs = ensure_lyrics(&runtime, &db)?;
+    let worker_app = app.clone();
+    let lyrics_songs = tauri::async_runtime::spawn_blocking(move || ensure_lyrics(&worker_app.state::<SongDetectionRuntime>(), &worker_app.state::<DbState>())).await.map_err(|e| e.to_string())??;
     runtime.window.lock().map_err(|e| e.to_string())?.clear();
+    runtime.lyric_turn.fetch_add(1, Ordering::Relaxed);
     *runtime.idle.lock().map_err(|e| e.to_string())? = Idle::default();
     // The gate is ready (or known missing) before songs mode routes audio through it.
     let gate = ensure_gate(&app).await;
@@ -852,6 +936,18 @@ pub async fn set_song_mode(app: AppHandle, enabled: bool) -> Result<SongModeStat
         gate: gate.is_ok(),
         gate_note: gate.err(),
     })
+}
+
+/// Interim words are replaceable suggestions: do not append them to history
+/// or move the followed song before speech recognition finalizes the line.
+pub fn on_partial_transcript(app: &AppHandle, transcript: &str) {
+    let runtime = app.state::<SongDetectionRuntime>();
+    if !runtime.songs_mode.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(payload) = lyrics_payload_kind(&runtime, transcript, false) {
+        let _ = app.emit(EVENT_SONG_MATCHES, payload);
+    }
 }
 
 /// A final transcript segment: in songs mode, match it (with the previous
@@ -888,9 +984,9 @@ pub struct SongPositionPayload {
 fn follow_position(runtime: &SongDetectionRuntime, transcript: &str) -> Option<SongPositionPayload> {
     let song_id = runtime.followed.lock().ok()?.clone()?;
     let recent = runtime.follow_window.lock().ok()?.push(transcript);
-    let guard = runtime.lyrics.lock().ok()?;
-    let position = guard.as_ref()?.1.locate(&song_id, &recent)?;
-    log::info!(
+    let index = runtime.lyrics.snapshot()?;
+    let position = index.locate(&song_id, &recent)?;
+    log::debug!(
         "[SONG] following: stanza {} line {}/{} {:.0}%{} (heard \"{recent}\")",
         position.stanza + 1,
         position.line + 1,
@@ -910,35 +1006,74 @@ pub fn set_followed_song(app: AppHandle, song_id: Option<String>) -> Result<(), 
     if *followed != song_id {
         runtime.follow_window.lock().map_err(|e| e.to_string())?.clear();
         log::info!("[SONG] following {}", song_id.as_deref().unwrap_or("no song"));
-        *followed = song_id;
+        let previous = std::mem::replace(&mut *followed, song_id.clone());
+        drop(followed);
+        runtime.send(Msg::Followed { previous, next: song_id });
     }
     Ok(())
 }
 
 fn lyrics_payload(runtime: &SongDetectionRuntime, transcript: &str) -> Option<SongMatchesPayload> {
-    let text = runtime.window.lock().ok()?.push(transcript);
-    let guard = runtime.lyrics.lock().ok()?;
-    let result = guard.as_ref()?.1.search(&text);
-    if let Some(top) = result.matches.first() {
+    lyrics_payload_kind(runtime, transcript, true)
+}
+
+fn lyrics_payload_kind(runtime: &SongDetectionRuntime, transcript: &str, finalized: bool) -> Option<SongMatchesPayload> {
+    let turn_id = if finalized { runtime.lyric_turn.fetch_add(1, Ordering::Relaxed) } else { runtime.lyric_turn.load(Ordering::Relaxed) };
+    let text = {
+        let mut window = runtime.window.lock().ok()?;
+        if finalized { window.push(transcript) } else { window.clone().push(transcript) }
+    };
+    let started = std::time::Instant::now();
+    let index = runtime.lyrics.snapshot()?;
+    let recent = TranscriptWindow::new(LYRICS_WINDOW_WORDS).push(transcript);
+    let result = index.search_recent(&text, &recent);
+    if let Some(top) = result.matches.first().filter(|_| diagnostics_enabled()) {
         log::info!(
             "[SONG] lyrics: \"{}\" {:.0}%{} (heard \"{text}\", line \"{}\")",
             top.title,
             top.score * 100.0,
-            if result.confident { " likely" } else { "" },
+            if !finalized { " interim" } else if result.confident { " likely" } else { "" },
             top.line
         );
     }
-    let matches = result
+    let matches: Vec<SongMatchItem> = result
         .matches
         .into_iter()
         .map(|m| SongMatchItem { song_id: m.song_id, score: m.score, stanza: Some(m.stanza), line: Some(m.line) })
         .collect();
-    Some(SongMatchesPayload { source: "lyrics", matches, confident: result.confident })
+    let timing = diagnostics_enabled().then(|| match_timing(started, if finalized { "lyrics-final" } else { "lyrics-interim" }));
+    if let Some(timing) = &timing { log::info!("[SONG-PERF] lyrics event_id={} epoch_ms={} stage={} lookup_ms={:.2} confident={} top={:?}", timing.event_id, timing.emitted_at_ms, timing.stage, timing.lookup_ms, finalized && result.confident, matches.first().map(|m| (&m.song_id, m.score))); }
+    Some(SongMatchesPayload { source: "lyrics", matches, confident: finalized && result.confident, evidence: Some(recent), finalized: Some(finalized), turn_id: Some(turn_id), timing })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostics_require_explicit_opt_in() {
+        for value in [None, Some(""), Some("0"), Some("true")] { assert!(!diagnostics_flag(value)); }
+        assert!(diagnostics_flag(Some("1")));
+    }
+
+    #[test]
+    fn saves_and_equal_length_edits_refresh_the_active_index() {
+        let db = Mutex::new(SessionDb::open(std::path::Path::new(":memory:")).unwrap());
+        let runtime = SongDetectionRuntime::default();
+        runtime.songs_mode.store(true, Ordering::Relaxed);
+        ensure_lyrics(&runtime, &db).unwrap();
+        let first = r#"{"stanzas":[{"lines":["Bright stars shining in the evening sky"]}]}"#;
+        let second = r#"{"stanzas":[{"lines":["Gentle waves rolling on the golden sand"]}]}"#;
+        assert_eq!(first.len(), second.len(), "exercise byte-count stamp collisions");
+        db.lock().unwrap().save_song("new", "custom", None, "New song", None, first, 0).unwrap();
+        refresh_lyrics(&runtime, &db).unwrap();
+        assert_eq!(lyrics_payload(&runtime, "bright stars shining in the evening sky").unwrap().matches[0].song_id, "new");
+        db.lock().unwrap().save_song("new", "custom", None, "New song", None, second, 0).unwrap();
+        refresh_lyrics(&runtime, &db).unwrap();
+        runtime.window.lock().unwrap().clear();
+        assert_eq!(lyrics_payload(&runtime, "gentle waves rolling on the golden sand").unwrap().matches[0].song_id, "new");
+        assert!(lyrics_payload(&runtime, "bright stars shining in the evening sky").unwrap().matches.is_empty());
+    }
 
     fn fp(id: &str, source: &str, dim: usize) -> SongFingerprint {
         SongFingerprint {
@@ -993,12 +1128,77 @@ mod tests {
             r#"{"stanzas":[{"lines":["Amazing grace how sweet the sound","That saved a wretch like me"]}]}"#,
         )
         .unwrap();
-        *runtime.lyrics.lock().unwrap() = Some((String::new(), LyricsIndex::new(vec![song], LyricsConfig::default())));
+        runtime.lyrics.refresh(true, || Ok((String::new(), vec![song]))).unwrap();
         let p = lyrics_payload(&runtime, "amazing grace how sweet").unwrap();
         assert_eq!(p.source, "lyrics");
         assert_eq!(p.matches[0].song_id, "ag");
         let p = lyrics_payload(&runtime, "the sound that saved a wretch like me").unwrap();
         assert!(p.confident, "two lines heard across segments");
+    }
+
+    fn transition_runtime() -> SongDetectionRuntime {
+        let runtime = SongDetectionRuntime::default();
+        let songs = vec![
+            SongLyrics { song_id: "lifted".into(), title: "Oh be lifted".into(), stanzas: vec![vec!["Above all other gods we lay our crowns and worship you".into()]], preferred: true },
+            SongLyrics { song_id: "need".into(), title: "All I need is you".into(), stanzas: vec![vec!["All I need is you Lord all I need is you".into()]], preferred: true },
+        ];
+        runtime.lyrics.refresh(true, || Ok((String::new(), songs))).unwrap();
+        runtime
+    }
+
+    #[test]
+    fn lyric_turn_changes_after_finalization_and_recording_reset() {
+        let runtime = transition_runtime();
+        let text = "above all other gods we lay our crowns and worship you";
+        let partial = lyrics_payload_kind(&runtime, text, false).unwrap();
+        let final_line = lyrics_payload_kind(&runtime, text, true).unwrap();
+        let next = lyrics_payload_kind(&runtime, text, false).unwrap();
+        assert_eq!(partial.turn_id, final_line.turn_id);
+        assert_ne!(next.turn_id, partial.turn_id);
+        assert_eq!(partial.finalized, Some(false));
+        assert_eq!(final_line.finalized, Some(true));
+        runtime.reset_audio();
+        assert_ne!(lyrics_payload_kind(&runtime, text, false).unwrap().turn_id, next.turn_id);
+    }
+
+    #[test]
+    fn interim_lyrics_suggest_before_the_final_line() {
+        let runtime = transition_runtime();
+        let early = lyrics_payload_kind(&runtime, "above all other gods we lay our crowns and worship you", false).unwrap();
+        assert_eq!(early.matches[0].song_id, "lifted");
+        assert!(!early.confident, "interim recognition is a suggestion until finalized");
+    }
+
+    #[test]
+    fn revised_interim_lyrics_do_not_accumulate_in_history() {
+        let runtime = transition_runtime();
+        lyrics_payload_kind(&runtime, "above all other gods", false);
+        lyrics_payload_kind(&runtime, "above all other gods we lay our crowns", false);
+        assert!(runtime.window.lock().unwrap().text().is_empty(), "interim replacements must not be appended");
+        let final_line = "all I need is you Lord all I need is you";
+        let result = lyrics_payload(&runtime, final_line).unwrap();
+        assert_eq!(result.matches[0].song_id, "need");
+        assert!(result.confident);
+        assert_eq!(runtime.window.lock().unwrap().text(), final_line.to_lowercase());
+    }
+
+    #[test]
+    fn lyrics_transition_prefers_the_new_song() {
+        let runtime = transition_runtime();
+        let first = lyrics_payload(&runtime, "above all other gods we lay our crowns and worship you").unwrap();
+        assert!(first.confident);
+        let next = lyrics_payload(&runtime, "all I need is you").unwrap();
+        assert_eq!(next.matches[0].song_id, "need", "old exact lyrics must not keep winning");
+        assert!(!next.matches.iter().any(|m| m.song_id == "lifted"), "old song has no fresh lyric evidence");
+    }
+
+    #[test]
+    fn lyrics_transition_clears_old_match_during_unrelated_speech() {
+        let runtime = transition_runtime();
+        lyrics_payload(&runtime, "above all other gods we lay our crowns and worship you");
+        let next = lyrics_payload(&runtime, "please check the microphone settings before the meeting").unwrap();
+        assert!(next.matches.is_empty(), "old lyrics must not survive unrelated speech: {next:?}");
+        assert!(!next.confident);
     }
 
     #[test]
@@ -1011,7 +1211,7 @@ mod tests {
                 {"lines":["Twas grace that taught my heart to fear","And grace my fears relieved"]}]}"#,
         )
         .unwrap();
-        *runtime.lyrics.lock().unwrap() = Some((String::new(), LyricsIndex::new(vec![song], LyricsConfig::default())));
+        runtime.lyrics.refresh(true, || Ok((String::new(), vec![song]))).unwrap();
         assert!(follow_position(&runtime, "twas grace that taught my heart").is_none(), "no song followed");
         *runtime.followed.lock().unwrap() = Some("ag".into());
         let p = follow_position(&runtime, "twas grace that taught my heart to fear").unwrap();

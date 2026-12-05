@@ -79,9 +79,10 @@ tauri-plugin-process = "2.3.1"
 keepawake = "0.5"
 uuid = { version = "1", features = ["v4"] }
 
+rusqlite = { version = "0.34", features = ["bundled"] }
+
 [dev-dependencies]
 tempfile = "3"
-rusqlite = { version = "0.34", features = ["bundled"] }
 
 [features]
 default = ["whisper", "onnx"]
