@@ -88,6 +88,8 @@ function QueueItemCard({
 
   return (
     <div
+      data-queue-id={item.id}
+      data-queue-active={isActive ? "true" : undefined}
       onClick={handlePreview}
       onDoubleClick={handlePresent}
       className={cn(
@@ -429,6 +431,8 @@ export function QueuePanel() {
   const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(
     () => new Set()
   )
+  const revealItemId = useQueueStore((s) => s.revealItemId)
+  const lastRevealRef = useRef<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const prevGroupCountRef = useRef(0)
 
@@ -437,25 +441,33 @@ export function QueuePanel() {
   // the operator from hunting/scrolling past stale expanded songs mid-service.
   useEffect(() => {
     const keys = groupKeys(items)
-    if (keys.length > prevGroupCountRef.current && keys.length > 0) {
-      const newest = keys[keys.length - 1]
-      // This effect intentionally synchronizes expansion state with an externally-added queue group.
+    const addedGroup = keys.length > prevGroupCountRef.current && keys.length > 0
+    const reveal = revealItemId !== lastRevealRef.current ? revealItemId : null
+    const revealGroup = reveal ? buildBlocks(items).find(
+      (block) => block.kind === "group" && block.items.some(({ item }) => item.id === reveal)
+    ) : undefined
+    if (addedGroup || revealGroup?.kind === "group") {
+      const expanded = revealGroup?.kind === "group" ? groupKey(revealGroup) : keys[keys.length - 1]
+      // Synchronize expansion with an explicit queue action from another panel.
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      setCollapsedKeys(new Set(keys.filter((k) => k !== newest)))
-      // Align the new group's HEADER to the top of the viewport so it starts
-      // from its first stanza. Double rAF: the first frame lets the
-      // collapse-others state update commit + paint (the list shrinks), the
-      // second scrolls against the settled layout so the group lands at the top.
+      setCollapsedKeys(new Set(keys.filter((key) => key !== expanded)))
+    }
+    if (addedGroup || reveal) {
+      // Let expansion render before revealing the requested line. Automatic
+      // following does not issue a reveal request or move the operator's scroll.
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          scrollRef.current
-            ?.querySelector('[data-newest-group="true"]')
-            ?.scrollIntoView({ block: "start" })
+          const list = scrollRef.current
+          const target = reveal
+            ? Array.from(list?.querySelectorAll<HTMLElement>("[data-queue-id]") ?? []).find((row) => row.dataset.queueId === reveal)
+            : list?.querySelector('[data-newest-group="true"]')
+          target?.scrollIntoView({ block: reveal ? "nearest" : "start" })
         })
       })
     }
+    lastRevealRef.current = revealItemId
     prevGroupCountRef.current = keys.length
-  }, [items])
+  }, [items, revealItemId])
 
   const toggleCollapsed = (key: string) => {
     setCollapsedKeys((prev) => {

@@ -21,6 +21,8 @@ interface PersistedQueue {
 }
 
 interface QueueState {
+  /** Explicit Go Live request; does not follow automatic slide changes. */
+  revealItemId: string | null
   items: QueueItem[]
   activeIndex: number | null
 
@@ -51,6 +53,7 @@ function newQueueId(): string {
 }
 
 export const useQueueStore = create<QueueState>((set, get) => ({
+  revealItemId: null,
   items: [],
   activeIndex: null,
 
@@ -108,7 +111,7 @@ export const useQueueStore = create<QueueState>((set, get) => ({
     }),
   setActive: (activeIndex) => set({ activeIndex }),
   replaceQueueState: (next) => set(next),
-  clearQueue: () => set({ items: [], activeIndex: null }),
+  clearQueue: () => set({ items: [], activeIndex: null, revealItemId: null }),
   updateVerseHighlights: (id, highlights) => set((state) => ({
     items: state.items.map((item) => {
       if (item.id !== id || item.kind !== "verse") return item
@@ -214,7 +217,7 @@ export const useQueueStore = create<QueueState>((set, get) => ({
     const after = get().items.length
     if (after === startLen) return
     const start = startLen + Math.min(Math.max(0, startSlide), after - startLen - 1)
-    set({ activeIndex: start })
+    set({ activeIndex: start, revealItemId: get().items[start]?.id ?? null })
 
     // Render the starting stanza straight to live output.
     const firstItem = get().items[start]
