@@ -37,15 +37,17 @@ fn forward_audio(
     samples: Vec<i16>,
     observe_music: impl FnOnce(&[i16]),
     match_sound: impl FnOnce(&[i16]),
+    ready: &AtomicBool,
     transcription: &crossbeam_channel::Sender<Vec<i16>>,
-) {
+) -> ForwardResult {
     if samples.is_empty() {
-        return;
+        return ForwardResult::Waiting;
     }
     // Deliver speech first; classifier work cannot delay or mask this frame.
-    let _ = transcription.try_send(samples.clone());
+    let result = forward_recognition_audio(ready, samples.clone(), transcription);
     observe_music(&samples);
     match_sound(&samples);
+    result
 }
 
 #[cfg(test)]
@@ -60,6 +62,7 @@ mod startup_tests {
             vec![120, -240, 360],
             |_| {},
             |audio| matched.extend_from_slice(audio),
+            &AtomicBool::new(true),
             &tx,
         );
         assert_eq!(rx.try_recv().unwrap(), vec![120, -240, 360]);
@@ -71,16 +74,29 @@ mod startup_tests {
         let (tx, rx) = crossbeam_channel::bounded(1);
         forward_audio(vec![120, -240, 360], |_| {
             assert_eq!(rx.try_recv().unwrap(), vec![120, -240, 360]);
-        }, |_| {}, &tx);
+        }, |_| {}, &AtomicBool::new(true), &tx);
     }
 
     #[test]
     fn music_classification_must_not_replace_song_audio_with_silence() {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let mut sound = Vec::new();
-        forward_audio(vec![120, -240, 360], |_| {}, |audio| sound.extend_from_slice(audio), &tx);
+        forward_audio(vec![120, -240, 360], |_| {}, |audio| sound.extend_from_slice(audio), &AtomicBool::new(true), &tx);
         assert_eq!(rx.try_recv().unwrap(), vec![120, -240, 360]);
         assert_eq!(sound, vec![120, -240, 360]);
+    }
+
+    #[test]
+    fn startup_readiness_does_not_mask_sound_or_queue_old_speech() {
+        let ready = AtomicBool::new(false);
+        let (tx, rx) = crossbeam_channel::bounded(2);
+        let mut sound = Vec::new();
+        assert_eq!(forward_audio(vec![1, 2], |_| {}, |pcm| sound.extend_from_slice(pcm), &ready, &tx), ForwardResult::Waiting);
+        assert!(rx.is_empty());
+        assert_eq!(sound, vec![1, 2]);
+        ready.store(true, Ordering::Release);
+        assert_eq!(forward_audio(vec![3, 4], |_| {}, |_| {}, &ready, &tx), ForwardResult::Sent);
+        assert_eq!(rx.try_recv().unwrap(), vec![3, 4]);
     }
 
     #[tokio::test]
@@ -134,6 +150,8 @@ pub(super) struct CaptureConfig {
     pub gain: f32,
     pub session_dir: Option<std::path::PathBuf>,
     pub session_id: Option<i64>,
+    pub recognition_ready: Arc<AtomicBool>,
+    pub timing: Arc<rhema_stt::timing::TimingSession>,
     pub audio_send_tx: crossbeam_channel::Sender<Vec<i16>>,
     pub ready_tx: tokio::sync::oneshot::Sender<Result<(), String>>,
 }
@@ -149,6 +167,8 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
         session_dir,
         session_id,
         audio_send_tx,
+        timing,
+        recognition_ready,
         ready_tx,
     } = config;
     std::thread::Builder::new()
@@ -230,6 +250,8 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
             // frame before allowing the speech connection to start.
             let mut ready_tx = Some(ready_tx);
 
+            let mut withheld_samples = 0_u64;
+            let mut startup_reported = false;
             let mut frame_count: u64 = 0;
 
             loop {
@@ -300,14 +322,25 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
                             }
                         }
 
+                        let samples = frame.samples.len();
                         let captured_at_ms = frame.timestamp_ms;
-                        forward_audio(
+                        let result = forward_audio(
                             frame.samples,
                             |samples| song_detection.observe_music(&fan_app, samples),
                             |samples| song_detection.feed(samples, captured_at_ms),
+                            &recognition_ready,
                             &audio_send_tx,
                         );
-
+                        match result {
+                            ForwardResult::Waiting => withheld_samples += samples as u64,
+                            result => {
+                                if !startup_reported {
+                                    log::info!("[AUDIO-STARTUP] withheld_before_ready_ms={}", withheld_samples * 1000 / 16000);
+                                    startup_reported = true;
+                                }
+                                timing.captured(samples, captured_at_ms, result == ForwardResult::Sent, audio_send_tx.len());
+                            }
+                        }
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
@@ -340,4 +373,47 @@ pub(super) fn spawn(config: CaptureConfig) -> std::io::Result<std::thread::JoinH
             audio_active.store(false, Ordering::SeqCst);
             log::info!("Audio capture stopped on fanout thread");
         })
+}
+
+#[derive(Debug, PartialEq)]
+enum ForwardResult {
+    Waiting,
+    Sent,
+    Full,
+}
+fn forward_recognition_audio(
+    ready: &AtomicBool,
+    samples: Vec<i16>,
+    sender: &crossbeam_channel::Sender<Vec<i16>>,
+) -> ForwardResult {
+    if !ready.load(Ordering::Acquire) {
+        return ForwardResult::Waiting;
+    }
+    if sender.try_send(samples).is_ok() {
+        ForwardResult::Sent
+    } else {
+        ForwardResult::Full
+    }
+}
+#[cfg(test)]
+mod forwarding_tests {
+    use super::*;
+    #[test]
+    fn handshake_audio_does_not_fill_the_recognition_queue() {
+        let ready = AtomicBool::new(false);
+        let (tx, rx) = crossbeam_channel::bounded(4);
+        for _ in 0..1000 {
+            assert_eq!(
+                forward_recognition_audio(&ready, vec![1; 160], &tx),
+                ForwardResult::Waiting
+            );
+        }
+        assert!(rx.is_empty());
+        ready.store(true, Ordering::Release);
+        assert_eq!(
+            forward_recognition_audio(&ready, vec![2; 160], &tx),
+            ForwardResult::Sent
+        );
+        assert_eq!(rx.recv().unwrap(), vec![2; 160]);
+    }
 }

@@ -19,6 +19,7 @@
 //! - `rest-fallback` — enables REST API fallback client
 //! - `whisper` — enables local Whisper STT provider
 
+mod audio_pacing;
 pub mod assemblyai;
 pub mod connection_warmup;
 pub mod deepgram;
@@ -26,6 +27,7 @@ pub mod error;
 pub mod keyterms;
 pub mod provider;
 pub mod rest;
+pub mod timing;
 pub mod types;
 pub mod ws_runtime;
 

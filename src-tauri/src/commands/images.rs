@@ -2,6 +2,8 @@
 //!
 //! Frontend passes API keys from settings; we never persist them here.
 
+mod download;
+
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -309,26 +311,6 @@ fn slugify(s: &str) -> String {
         .join("-")
 }
 
-fn extension_from_url_or_content_type(url: &str, content_type: Option<&str>) -> String {
-    if let Some(ct) = content_type {
-        let ct = ct.to_ascii_lowercase();
-        if ct.contains("png") { return "png".into() }
-        if ct.contains("webp") { return "webp".into() }
-        if ct.contains("gif") { return "gif".into() }
-        if ct.contains("svg") { return "svg".into() }
-        if ct.contains("avif") { return "avif".into() }
-        if ct.contains("heic") || ct.contains("heif") { return "heic".into() }
-        if ct.contains("bmp") { return "bmp".into() }
-        if ct.contains("tiff") { return "tiff".into() }
-        if ct.contains("jpeg") || ct.contains("jpg") { return "jpg".into() }
-    }
-    // Fall back to URL extension.
-    let clean = url.split('?').next().unwrap_or(url);
-    let dot = clean.rfind('.').unwrap_or(0);
-    let ext = clean[dot + 1..].to_lowercase();
-    if IMAGE_EXTS.contains(&ext.as_str()) { ext } else { "jpg".into() }
-}
-
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 struct LibrarySidecar {
@@ -356,16 +338,8 @@ pub async fn save_image_to_library(
         .build()
         .map_err(|e| e.to_string())?;
     let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("Download failed: HTTP {}", resp.status()));
-    }
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-    let ext = extension_from_url_or_content_type(&url, content_type.as_deref());
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    let bytes = download::read_image(resp).await?;
+    let ext = download::image_extension(&bytes)?;
 
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -375,7 +349,7 @@ pub async fn save_image_to_library(
         let s = slugify(&label);
         if s.is_empty() { "image".to_string() } else { s }
     };
-    let base = format!("{slug}-{provider}-{stamp}");
+    let base = format!("{slug}-{}", uuid::Uuid::new_v4());
     let file_path = dir.join(format!("{base}.{ext}"));
     let sidecar_path = dir.join(format!("{base}.json"));
 
@@ -412,7 +386,7 @@ pub async fn save_image_to_library(
 /// reload). Reuses the same `library/images/` dir + sidecar format as
 /// `save_image_to_library`, so the imported file shows up in `list_library_images`.
 #[tauri::command]
-pub fn import_library_image(src_path: String) -> Result<ImageHit, String> {
+pub async fn import_library_image(src_path: String) -> Result<ImageHit, String> {
     let src = PathBuf::from(&src_path);
     if !src.is_file() {
         return Err(format!("Not a file: {src_path}"));
@@ -422,8 +396,8 @@ pub fn import_library_image(src_path: String) -> Result<ImageHit, String> {
         .and_then(|e| e.to_str())
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
-    if !IMAGE_EXTS.contains(&ext.as_str()) {
-        return Err("Refusing to import a non-image file".into());
+    if !is_media_extension(&ext) {
+        return Err("Choose an image or an MP4, M4V, MOV or WebM video.".into());
     }
 
     let dir = library_dir();
@@ -443,11 +417,15 @@ pub fn import_library_image(src_path: String) -> Result<ImageHit, String> {
         if s.is_empty() { "image".to_string() } else { s }
     };
     let base = format!("{slug}-upload-{stamp}");
-    let file_path = dir.join(format!("{base}.{ext}"));
-    let sidecar_path = dir.join(format!("{base}.json"));
-
-    std::fs::copy(&src, &file_path)
-        .map_err(|e| format!("Copy {src_path} -> {}: {e}", file_path.display()))?;
+    let file_path = if VIDEO_EXTS.contains(&ext.as_str()) {
+        PathBuf::from(super::video_assets::copy_video(&src, &dir).await?)
+    } else {
+        let dest = dir.join(format!("{base}.{ext}"));
+        std::fs::copy(&src, &dest)
+            .map_err(|e| format!("Copy {src_path} -> {}: {e}", dest.display()))?;
+        dest
+    };
+    let sidecar_path = file_path.with_extension("json");
     let sidecar = LibrarySidecar {
         label: label.clone(),
         provider: "library".to_string(),
@@ -491,7 +469,7 @@ pub fn list_library_images() -> Result<Vec<ImageHit>, String> {
             .and_then(|e| e.to_str())
             .map(|s| s.to_lowercase())
             .unwrap_or_default();
-        if !IMAGE_EXTS.contains(&ext.as_str()) { continue }
+        if !is_media_extension(&ext) { continue }
 
         let sidecar_path = p.with_extension("json");
         let meta: Option<LibrarySidecar> = std::fs::read_to_string(&sidecar_path)
@@ -555,6 +533,12 @@ const IMAGE_EXTS: &[&str] = &[
     "ico", "jfif", "pjpeg", "pjp", "apng",
 ];
 
+const VIDEO_EXTS: &[&str] = &["mp4", "m4v", "mov", "webm"];
+
+fn is_media_extension(extension: &str) -> bool {
+    IMAGE_EXTS.contains(&extension) || VIDEO_EXTS.contains(&extension)
+}
+
 #[tauri::command]
 pub fn list_local_images(folder: String) -> Result<Vec<ImageHit>, String> {
     let path = PathBuf::from(&folder);
@@ -573,7 +557,7 @@ pub fn list_local_images(folder: String) -> Result<Vec<ImageHit>, String> {
             .and_then(|e| e.to_str())
             .map(|s| s.to_lowercase())
             .unwrap_or_default();
-        if !IMAGE_EXTS.contains(&ext.as_str()) {
+        if !is_media_extension(&ext) {
             continue;
         }
         let name = file_path
@@ -616,8 +600,8 @@ fn validate_local_image(path: &str, folder: &str) -> Result<PathBuf, String> {
         .and_then(|e| e.to_str())
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
-    if !IMAGE_EXTS.contains(&ext.as_str()) {
-        return Err("Refusing to operate on non-image file".into());
+    if !is_media_extension(&ext) {
+        return Err("Refusing to operate on unsupported media".into());
     }
     let canon_path = p.canonicalize().map_err(|e| format!("Canonicalize path: {e}"))?;
     let canon_folder = PathBuf::from(folder)
@@ -637,6 +621,9 @@ pub fn read_local_image_data_url(path: String, folder: String) -> Result<String,
         .and_then(|e| e.to_str())
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
+    if !IMAGE_EXTS.contains(&ext.as_str()) {
+        return Err("Video files must use the streaming asset URL".into());
+    }
     let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
     let mime = match ext.as_str() {
         "png" | "apng" => "image/png",
@@ -661,4 +648,33 @@ pub fn delete_local_image(path: String, folder: String) -> Result<(), String> {
     let p = validate_local_image(&path, &folder)?;
     std::fs::remove_file(&p).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod media_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_image_and_video_extensions_but_not_other_files() {
+        for extension in ["png", "jpg", "mp4", "m4v", "mov", "webm"] {
+            assert!(is_media_extension(extension));
+        }
+        for extension in ["json", "txt", "exe"] {
+            assert!(!is_media_extension(extension));
+        }
+    }
+
+    #[test]
+    fn local_video_validation_keeps_the_folder_boundary() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("media");
+        std::fs::create_dir(&folder).unwrap();
+        let inside = folder.join("loop.mp4");
+        let outside = directory.path().join("outside.mp4");
+        std::fs::write(&inside, b"test").unwrap();
+        std::fs::write(&outside, b"test").unwrap();
+        assert!(validate_local_image(inside.to_str().unwrap(), folder.to_str().unwrap()).is_ok());
+        assert!(validate_local_image(outside.to_str().unwrap(), folder.to_str().unwrap()).is_err());
+        assert!(read_local_image_data_url(inside.to_string_lossy().into(), folder.to_string_lossy().into()).is_err());
+    }
 }

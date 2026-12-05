@@ -25,6 +25,20 @@ pub struct AssemblyAIClient {
     cancelled: Arc<AtomicBool>,
 }
 
+#[cfg(test)]
+mod latency_tests {
+    use super::*;
+
+    #[test]
+    fn long_turns_request_continuous_partial_transcripts() {
+        let client = AssemblyAIClient::new(SttConfig::default());
+        let url = client.build_url().unwrap();
+        assert!(url
+            .query_pairs()
+            .any(|(key, value)| key == "continuous_partials" && value == "true"));
+    }
+}
+
 impl std::fmt::Debug for AssemblyAIClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AssemblyAIClient")
@@ -57,6 +71,8 @@ impl WsProvider for AssemblyAIClient {
             q.append_pair("sample_rate", &self.config.sample_rate.to_string());
             q.append_pair("encoding", "pcm_s16le");
             q.append_pair("format_turns", "true");
+            // Keep references arriving during long, uninterrupted sermon turns.
+            q.append_pair("continuous_partials", "true");
             // AAI expects keyterms_prompt as a JSON-encoded array string, not comma-separated.
             let all = priority_keyterms(100);
             let keyterms_json = serde_json::to_string(&all)
@@ -84,16 +100,29 @@ impl WsProvider for AssemblyAIClient {
         serde_json::json!({ "type": "Terminate" }).to_string()
     }
 
+    fn realtime_sample_rate(&self) -> Option<u32> {
+        Some(self.config.sample_rate)
+    }
+
     fn requires_session_begin(&self) -> bool {
         true
+    }
+
+    fn audio_readiness(&self) -> Option<Arc<AtomicBool>> {
+        self.config.audio_ready.clone()
+    }
+
+    fn timing_session(&self) -> Option<Arc<crate::timing::TimingSession>> {
+        self.config.timing.clone()
     }
 
     fn parse_message<'a>(
         &'a self,
         text: &'a str,
         event_tx: &'a mpsc::Sender<TranscriptEvent>,
+        timing: Option<&'a crate::timing::StreamTiming>,
     ) -> Pin<Box<dyn std::future::Future<Output = Result<bool, SttError>> + Send + 'a>> {
-        Box::pin(parse_and_send(text, event_tx))
+        Box::pin(parse_and_send(text, event_tx, timing))
     }
 }
 
@@ -133,6 +162,7 @@ impl SttProvider for AssemblyAIClient {
 async fn parse_and_send(
     text: &str,
     event_tx: &mpsc::Sender<TranscriptEvent>,
+    timing: Option<&crate::timing::StreamTiming>,
 ) -> Result<bool, SttError> {
     let json: serde_json::Value =
         serde_json::from_str(text).map_err(|e| SttError::ParseError(e.to_string()))?;
@@ -216,9 +246,11 @@ async fn parse_and_send(
                 })
                 .unwrap_or(0.0);
 
+            let timing = timing.map(|timing| timing.transcript(words.last().map(|word| word.end)));
             if end_of_turn {
                 let _ = event_tx
                     .send(TranscriptEvent::Final {
+                        timing,
                         transcript,
                         confidence,
                         speech_final: true,
@@ -227,11 +259,42 @@ async fn parse_and_send(
                     .await;
             } else {
                 let _ = event_tx
-                    .send(TranscriptEvent::Partial { transcript, words })
+                    .send(TranscriptEvent::Partial {
+                        transcript,
+                        words,
+                        timing,
+                    })
                     .await;
             }
             Ok(false)
         }
         _ => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+    #[tokio::test]
+    async fn transcript_metadata_keeps_original_words_and_trace() {
+        let session = crate::timing::TimingSession::new();
+        session.captured(1600, crate::timing::unix_ms(), true, 0);
+        let timing = session.stream(16_000);
+        timing.consumed(1600);
+        timing.sent(1600);
+        let (tx, mut rx) = mpsc::channel(4);
+        parse_and_send(r#"{"type":"Turn","transcript":"John 1:1","end_of_turn":false,"words":[{"text":"John","start":0,"end":100,"confidence":0.99}]}"#, &tx, Some(&timing)).await.unwrap();
+        match rx.recv().await.unwrap() {
+            TranscriptEvent::Partial {
+                transcript,
+                words,
+                timing,
+            } => {
+                assert_eq!(transcript, "John 1:1");
+                assert_eq!(words[0].end, 0.1);
+                assert!(timing.unwrap().send_to_transcript_ms.is_some());
+            }
+            event => panic!("Unexpected {event:?}"),
+        }
     }
 }

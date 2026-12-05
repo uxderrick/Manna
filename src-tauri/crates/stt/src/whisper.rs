@@ -490,6 +490,7 @@ impl SttProvider for WhisperProvider {
 
                 if is_real_speech(&text, confidence, min_confidence) {
                     let _ = inf_event_tx.blocking_send(TranscriptEvent::Final {
+                        timing: None,
                         transcript: text,
                         words,
                         confidence,

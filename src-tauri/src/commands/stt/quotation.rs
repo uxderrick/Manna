@@ -6,8 +6,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub(super) fn run_quotation_matching(
     app: &AppHandle,
     transcript: &str,
+    timing: &rhema_stt::timing::TranscriptTiming,
     active: &std::sync::atomic::AtomicBool,
 ) {
+    timing.log("quotation_started");
     // When reading mode is active, suppress quotation matching entirely.
     // The reader is actively reading a passage — quotation matches for
     // OTHER books would hijack the display away from what's being read.
@@ -38,7 +40,7 @@ pub(super) fn run_quotation_matching(
         return;
     }
 
-    let results: Vec<crate::commands::detection::DetectionResult> = detections
+    let mut results: Vec<crate::commands::detection::DetectionResult> = detections
         .iter()
         .map(|d| {
             let vr = &d.verse_ref;
@@ -59,6 +61,7 @@ pub(super) fn run_quotation_matching(
             };
 
             crate::commands::detection::DetectionResult {
+                timing: None,
                 verse_ref: format!("{} {}:{}", vr.book_name, vr.chapter, vr.verse_start),
                 verse_text,
                 book_name: vr.book_name.clone(),
@@ -73,6 +76,7 @@ pub(super) fn run_quotation_matching(
         })
         .collect();
 
+    super::stamp_detections(&mut results, timing);
     for r in &results {
         log::info!(
             "[DET-QUOTATION] Found: {} ({:.0}%) auto_q={}",
@@ -83,5 +87,6 @@ pub(super) fn run_quotation_matching(
     }
 
     drop(app_state);
+    super::stamp_detections(&mut results, timing);
     let _ = app.emit("verse_detections", &results);
 }

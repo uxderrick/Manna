@@ -10,7 +10,12 @@ use tauri::{AppHandle, Emitter, Manager, State};
     clippy::similar_names,
     reason = "merger and merged are naturally named"
 )]
-pub(super) fn run_direct_detection(app: &AppHandle, transcript: &str) -> bool {
+pub(super) fn run_direct_detection(
+    app: &AppHandle,
+    transcript: &str,
+    timing: &rhema_stt::timing::TranscriptTiming,
+) -> bool {
+    timing.log("direct_started");
     use rhema_detection::{DetectionMerger, DirectDetector};
 
     let detector_state: State<'_, Mutex<DirectDetector>> = app.state();
@@ -23,6 +28,7 @@ pub(super) fn run_direct_detection(app: &AppHandle, transcript: &str) -> bool {
     };
     let direct_results = detector.detect(transcript);
     drop(detector); // Release immediately
+    timing.log("direct_patterns_done");
 
     if direct_results.is_empty() {
         return false;
@@ -43,6 +49,7 @@ pub(super) fn run_direct_detection(app: &AppHandle, transcript: &str) -> bool {
     };
     let merged = merger.merge(direct_results, vec![]);
     drop(merger);
+    timing.log("direct_merge_done");
     if merged.is_empty() {
         return false;
     }
@@ -51,11 +58,12 @@ pub(super) fn run_direct_detection(app: &AppHandle, transcript: &str) -> bool {
     let app_managed: State<'_, Mutex<AppState>> = app.state();
     let Ok(mut app_state) = app_managed.try_lock() else {
         // AppState locked by semantic worker — emit results without verse text
-        let results: Vec<crate::commands::detection::DetectionResult> = merged
+        let mut results: Vec<crate::commands::detection::DetectionResult> = merged
             .iter()
             .map(|m| {
                 let vr = &m.detection.verse_ref;
                 crate::commands::detection::DetectionResult {
+                    timing: None,
                     verse_ref: format!("{} {}:{}", vr.book_name, vr.chapter, vr.verse_start),
                     verse_text: String::new(),
                     book_name: vr.book_name.clone(),
@@ -69,6 +77,7 @@ pub(super) fn run_direct_detection(app: &AppHandle, transcript: &str) -> bool {
                 }
             })
             .collect();
+        super::stamp_detections(&mut results, timing);
         for r in &results {
             log::info!(
                 "[DET-DIRECT] Found: {} ({:.0}%) (no DB)",
@@ -79,7 +88,7 @@ pub(super) fn run_direct_detection(app: &AppHandle, transcript: &str) -> bool {
         let _ = app.emit("verse_detections", &results);
         return has_high_confidence;
     };
-    let results: Vec<crate::commands::detection::DetectionResult> = merged
+    let mut results: Vec<crate::commands::detection::DetectionResult> = merged
         .iter()
         .map(|m| crate::commands::detection::to_result(&app_state, m))
         // Filter out detections where the verse doesn't exist in the DB
@@ -98,6 +107,7 @@ pub(super) fn run_direct_detection(app: &AppHandle, transcript: &str) -> bool {
         }
     }
 
+    super::stamp_detections(&mut results, timing);
     for r in &results {
         log::info!(
             "[DET-DIRECT] Found: {} ({:.0}%)",

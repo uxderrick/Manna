@@ -1,4 +1,5 @@
-import { beforeEach, expect, it, vi } from "vitest"
+import { installPreparedTake } from "@/lib/preview-preparation"
+import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { applySongPosition } from "./use-song-follow"
 import { songStanzaToRenderData } from "@/lib/song-to-render"
 import { useBroadcastStore } from "@/stores/broadcast-store"
@@ -52,6 +53,7 @@ const position = {
   confident: true,
 }
 beforeEach(() => {
+  installPreparedTake((commit) => commit())
   useSongStore.setState({ songs: [song] })
   useQueueStore.setState({ items, activeIndex: 0 })
   useSongMatchStore.setState({
@@ -122,3 +124,5 @@ it.each([
   expect(after.isLive).toBe(before.isLive)
   expect(after.outputHidden).toBe(before.outputHidden)
 })
+
+afterEach(() => installPreparedTake(null))

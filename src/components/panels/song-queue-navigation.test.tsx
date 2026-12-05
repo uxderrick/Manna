@@ -1,3 +1,4 @@
+import { installPreparedTake } from "@/lib/preview-preparation"
 // @vitest-environment jsdom
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
@@ -53,6 +54,7 @@ const match: MergedSongMatch = {
 let root: Root, container: HTMLDivElement
 let frames: FrameRequestCallback[], scrolled: HTMLElement[]
 beforeEach(() => {
+  installPreparedTake((commit) => commit())
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   frames = []
   scrolled = []
@@ -84,6 +86,7 @@ beforeEach(() => {
   root = createRoot(container)
 })
 afterEach(async () => {
+  installPreparedTake(null)
   await act(async () => root.unmount())
   container.remove()
   vi.unstubAllGlobals()

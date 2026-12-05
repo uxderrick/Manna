@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "broadcast-logging",
+  "description": "Allow operator and output windows to write local presentation timing logs.",
+  "windows": [
+    "main",
+    "broadcast",
+    "broadcast-alt"
+  ],
+  "permissions": [
+    "log:allow-log"
+  ]
+}

@@ -1,4 +1,6 @@
+import { startPreviewPreparation } from "@/lib/preview-preparation-bridge"
 import { useEffect } from "react"
+import { checkStartupResources } from "@/lib/startup-resources"
 import { invoke } from "@tauri-apps/api/core"
 import { emit } from "@tauri-apps/api/event"
 import { Workspace } from "@/components/layout/workspace"
@@ -13,7 +15,10 @@ export function App() {
   useRemoteControl()
   const hydrated = useSettingsStore((s) => s.settingsHydrated)
 
+  useEffect(() => startPreviewPreparation(), [])
+
   useEffect(() => {
+    void checkStartupResources()
     void hydrateSettings().then(() => {
       const provider = useSettingsStore.getState().sttProvider
       if (provider !== "whisper") {

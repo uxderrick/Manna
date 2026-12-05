@@ -1,3 +1,5 @@
+import { markDetectionTiming } from "@/lib/detection-timing"
+import { takePreparedPreview } from "@/lib/preview-preparation"
 import {
   parseBroadcastTheme,
   constrainThemeLayout,
@@ -19,6 +21,8 @@ import { useBibleStore } from "@/stores/bible-store"
 import { useSettingsStore } from "@/stores/settings-store"
 import { resolveBlankBackground } from "@/lib/brand"
 import { validHighlights } from "@/lib/text-highlights"
+import { loadThemeSelection, saveThemeSelection } from "@/lib/theme-selection"
+import { BACKGROUND_MEDIA, backgroundContext, loadBackgroundChoices, saveBackgroundChoices, withLiveBackground, type BackgroundChoices, type BackgroundContext } from "@/lib/live-backgrounds"
 
 type SelectedElement = "verse" | "reference" | null
 
@@ -26,6 +30,9 @@ interface BroadcastState {
   themes: BroadcastTheme[]
   activeThemeId: string
   altActiveThemeId: string
+  backgrounds: BackgroundChoices
+  setBackground: (context: BackgroundContext, id: string | null) => void
+  setBackgroundDimming: (context: BackgroundContext, dimming: number) => void
   outputHidden: boolean
   isLive: boolean
   previewVerse: VerseRenderData | null
@@ -34,6 +41,7 @@ interface BroadcastState {
   setBlankLogo: (active: boolean) => void
   fullscreenImage: ImageSlide | null
   setFullscreenImage: (img: ImageSlide | null) => void
+  setYouTubeVolume: (volume: number) => void
   liveNotes: NotesSlide | null
   setLiveNotes: (slide: NotesSlide | null) => void
   /** Monitor index where the operator chose to put the projector this session. */
@@ -167,10 +175,36 @@ function releasePlanOutput() {
   useServicePlanStore.setState({ presentedItemId: null })
 }
 
+const savedThemeSelection = loadThemeSelection()
+
 export const useBroadcastStore = create<BroadcastState>((set, get) => ({
   themes: [...BUILTIN_THEMES],
-  activeThemeId: BUILTIN_THEMES[0].id,
-  altActiveThemeId: BUILTIN_THEMES[0].id,
+  activeThemeId: savedThemeSelection.main,
+  altActiveThemeId: savedThemeSelection.alt,
+  backgrounds: loadBackgroundChoices(),
+  setBackground: (context, id) => {
+    if (id !== null && !BACKGROUND_MEDIA.some((media) => media.id === id)) return
+    const backgrounds = {
+      ...get().backgrounds,
+      [context]: { ...get().backgrounds[context], id },
+    }
+    set({ backgrounds })
+    saveBackgroundChoices(backgrounds)
+    get().syncBroadcastOutput()
+  },
+  setBackgroundDimming: (context, dimming) => {
+    if (!Number.isFinite(dimming)) return
+    const backgrounds = {
+      ...get().backgrounds,
+      [context]: {
+        ...get().backgrounds[context],
+        dimming: Math.max(0, Math.min(0.8, dimming)),
+      },
+    }
+    set({ backgrounds })
+    saveBackgroundChoices(backgrounds)
+    get().syncBroadcastOutput()
+  },
   outputHidden: false,
   isLive: false,
   previewVerse: null,
@@ -196,11 +230,18 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
   projectorMonitorIndex: null,
   setProjectorMonitorIndex: (projectorMonitorIndex) =>
     set({ projectorMonitorIndex }),
+  setYouTubeVolume: (volume) => {
+    const slide = get().fullscreenImage
+    if (slide?.mediaType !== "youtube" || !Number.isFinite(volume)) return
+    set({ fullscreenImage: { ...slide, volume: Math.max(0, Math.min(100, Math.round(volume))) } })
+    get().syncBroadcastOutput()
+  },
   fullscreenImage: null,
   setFullscreenImage: (fullscreenImage) => {
     releasePlanOutput()
     set({
-      fullscreenImage,
+      fullscreenImage: fullscreenImage?.mediaType === "youtube"
+        ? { ...fullscreenImage, playbackId: crypto.randomUUID(), volume: 100 } : fullscreenImage,
       outputHidden: false,
       blankLogo: fullscreenImage ? false : get().blankLogo,
       liveVerse: fullscreenImage ? null : get().liveVerse,
@@ -224,7 +265,12 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
   },
 
   loadThemes: () => {
-    set({ themes: [...BUILTIN_THEMES] })
+    set((state) => ({
+      themes: [
+        ...BUILTIN_THEMES.map((theme) => state.themes.find((existing) => existing.id === theme.id) ?? theme),
+        ...state.themes.filter((theme) => !theme.builtin),
+      ],
+    }))
   },
   saveTheme: async (theme) => {
     const valid = parseBroadcastTheme(theme)
@@ -284,7 +330,10 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
     const blank = resolveBlankBackground(useSettingsStore.getState().brand)
 
     void emit(`broadcast:verse-update:${outputId}`, {
-      theme,
+      sentAt: Date.now(),
+      theme: s.blankLogo || s.fullscreenImage || s.liveNotes
+        ? theme
+        : withLiveBackground(theme, s.backgrounds[backgroundContext(s.liveVerse)]),
       hidden: s.outputHidden,
       verse: s.liveVerse,
       blankLogo: s.blankLogo,
@@ -306,10 +355,12 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
   },
   setActiveTheme: (activeThemeId) => {
     set({ activeThemeId })
+    saveThemeSelection({ main: activeThemeId, alt: get().altActiveThemeId })
     get().syncBroadcastOutputFor("main")
   },
   setAltActiveTheme: (altActiveThemeId) => {
     set({ altActiveThemeId })
+    saveThemeSelection({ main: get().activeThemeId, alt: altActiveThemeId })
     get().syncBroadcastOutputFor("alt")
   },
   setLive: (isLive) => {
@@ -317,7 +368,21 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
     set({ isLive, outputHidden: !isLive })
     get().syncBroadcastOutput()
   },
-  setPreviewVerse: (previewVerse) => set({ previewVerse }),
+  setPreviewVerse: (previewVerse) => {
+    if (previewVerse?.timing) previewVerse = { ...previewVerse, timing: markDetectionTiming(previewVerse.timing, "preview_selected") }
+    set({ previewVerse })
+    if (!previewVerse) return
+    const state = get()
+    for (const output of ["main", "alt"]) {
+      const id = output === "alt" ? state.altActiveThemeId : state.activeThemeId
+      const theme =
+        state.themes.find((theme) => theme.id === id) ?? state.themes[0]
+      if (theme)
+        void emit(`broadcast:preload:${output}`, { theme }).catch((error) =>
+          console.warn("[broadcast-store] preload failed", error)
+        )
+    }
+  },
   setLiveVerse: (liveVerse) => {
     releasePlanOutput()
     set({
@@ -410,25 +475,14 @@ export const useBroadcastStore = create<BroadcastState>((set, get) => ({
     })
   },
   goLive: () => {
-    const { projectorMonitorIndex } = get()
-    // If projector window is already mounted (e.g. from session start), leave
-    // it alone — re-opening kills the existing window.
-    void invoke("is_broadcast_open", { outputId: "main" })
-      .then((isOpen) => {
-        if (isOpen) return
-        const idx = projectorMonitorIndex ?? 0
-        return invoke("open_broadcast_window", {
-          outputId: "main",
-          monitorIndex: idx,
-        })
-      })
-      .catch((err) => console.warn("[broadcast-store]", err))
-
     const { previewVerse } = get()
-    if (previewVerse) {
-      get().setLiveVerse(previewVerse)
+    if (!previewVerse) return
+    const requestedTiming = markDetectionTiming(previewVerse.timing, "go_live_requested")
+    takePreparedPreview(() => {
+      if (get().previewVerse !== previewVerse) return
+      get().setLiveVerse(requestedTiming ? { ...previewVerse, timing: markDetectionTiming(requestedTiming, "go_live_committed") } : previewVerse)
       set({ previewVerse: null })
-    }
+    })
   },
   clearScreen: () => {
     releasePlanOutput()
@@ -717,8 +771,8 @@ export async function hydrateCustomThemes(): Promise<void> {
         console.warn("[themes] Skipping damaged theme", id)
       }
     }
-    useBroadcastStore.setState((s) => ({
-      themes: [
+    useBroadcastStore.setState((s) => {
+      const themes = [
         ...s.themes
           .filter((t) => t.builtin)
           .map((t) => ({ ...t, pinned: loaded.get(t.id)?.pinned ?? t.pinned })),
@@ -730,8 +784,17 @@ export async function hydrateCustomThemes(): Promise<void> {
               !s.themes.some((existing) => existing.id === t.id)
           )
           .map((t) => ({ ...t, builtin: false })),
-      ],
-    }))
+      ]
+      return {
+        themes,
+        activeThemeId: themes.some((theme) => theme.id === s.activeThemeId)
+          ? s.activeThemeId : BUILTIN_THEMES[0].id,
+        altActiveThemeId: themes.some((theme) => theme.id === s.altActiveThemeId)
+          ? s.altActiveThemeId : BUILTIN_THEMES[0].id,
+      }
+    })
+    const state = useBroadcastStore.getState()
+    saveThemeSelection({ main: state.activeThemeId, alt: state.altActiveThemeId })
   } catch {
     console.warn("[themes] Failed to load custom themes")
   }
