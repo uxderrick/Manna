@@ -64,11 +64,12 @@ impl WsProvider for LocalSpeechServer {
         &'a self,
         text: &'a str,
         tx: &'a mpsc::Sender<TranscriptEvent>,
+        timing: Option<&'a rhema_stt::timing::StreamTiming>,
     ) -> Pin<Box<dyn Future<Output = Result<bool, SttError>> + Send + 'a>> {
         if self.assembly {
-            self.assembly_parser.parse_message(text, tx)
+            self.assembly_parser.parse_message(text, tx, timing)
         } else {
-            self.parser.parse_message(text, tx)
+            self.parser.parse_message(text, tx, timing)
         }
     }
 }
