@@ -12,6 +12,7 @@ use crate::types::{AudioConfig, AudioFrame};
 /// Dropping this struct (or calling `stop`) will end the capture.
 pub struct AudioCapture {
     stream: Stream,
+    device_name: String,
     errors: Receiver<cpal::StreamError>,
 }
 
@@ -22,6 +23,11 @@ impl std::fmt::Debug for AudioCapture {
 }
 
 impl AudioCapture {
+    /// Name of the input that supplied this stream, including any fallback.
+    pub fn device_name(&self) -> &str {
+        &self.device_name
+    }
+
     /// Read a device failure from the real-time callback without blocking it.
     pub fn take_error(&self) -> Option<String> {
         self.errors.try_recv().ok().map(|error| error.to_string())
@@ -105,7 +111,8 @@ pub fn start(config: AudioConfig, sender: Sender<AudioFrame>) -> Result<AudioCap
         ));
     }
     let resampler = StreamingResampler::new(source_sample_rate, target_sample_rate)?;
-    log::info!("[AUDIO] Resolved input: device={:?}, source_rate={source_sample_rate}, channels={source_channels}, target_rate={target_sample_rate}", device.name().unwrap_or_default());
+    let device_name = device.name().unwrap_or_default();
+    log::info!("[AUDIO] Resolved input: device={device_name:?}, source_rate={source_sample_rate}, channels={source_channels}, target_rate={target_sample_rate}");
 
     let stream_config: StreamConfig = supported_config.into();
 
@@ -182,7 +189,11 @@ pub fn start(config: AudioConfig, sender: Sender<AudioFrame>) -> Result<AudioCap
         .play()
         .map_err(|e| AudioError::StreamError(format!("Failed to start stream: {e}")))?;
 
-    Ok(AudioCapture { stream, errors })
+    Ok(AudioCapture {
+        stream,
+        device_name,
+        errors,
+    })
 }
 
 fn stream_error_handler(

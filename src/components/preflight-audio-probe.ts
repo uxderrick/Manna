@@ -1,58 +1,56 @@
-/** Capture ~1s from default mic, return pass/warn based on peak RMS. */
-export const probeAudioLevel = async (): Promise<{
-  status: "pass" | "warning"
-  detail: string
-}> => {
-  if (!navigator.mediaDevices?.getUserMedia) {
+import { invoke } from "@tauri-apps/api/core"
+
+type Check = { status: "pass" | "warning" | "fail"; detail: string }
+type InputProbe = { deviceName: string; peakRms: number | null }
+
+function soundCheck(peak: number | null): Check {
+  if (peak === null) {
+    return { status: "warning", detail: "No audio received. Check the input." }
+  }
+  const level =
+    peak > 0 ? `${(20 * Math.log10(peak)).toFixed(1)} dBFS` : "silent"
+  if (peak < 0.005) {
     return {
       status: "warning",
-      detail: "Audio API unavailable in this environment",
+      detail: `No signal detected (peak ${level}). Check mic/console.`,
     }
   }
-  let stream: MediaStream | null = null
-  let ctx: AudioContext | null = null
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-    ctx = new AudioContext()
-    const source = ctx.createMediaStreamSource(stream)
-    const analyser = ctx.createAnalyser()
-    analyser.fftSize = 1024
-    source.connect(analyser)
-    const buf = new Float32Array(analyser.fftSize)
-
-    const start = performance.now()
-    let peakRms = 0
-    while (performance.now() - start < 1000) {
-      analyser.getFloatTimeDomainData(buf)
-      let sum = 0
-      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i]
-      const rms = Math.sqrt(sum / buf.length)
-      if (rms > peakRms) peakRms = rms
-      await new Promise((r) => setTimeout(r, 50))
-    }
-
-    const db = peakRms > 0 ? 20 * Math.log10(peakRms) : -Infinity
-    const dbStr = isFinite(db) ? `${db.toFixed(1)} dBFS` : "silent"
-    if (peakRms < 0.005) {
-      return {
-        status: "warning",
-        detail: `No signal detected (peak ${dbStr}). Check mic/console.`,
-      }
-    }
-    if (peakRms < 0.02) {
-      return {
-        status: "warning",
-        detail: `Low signal (peak ${dbStr}). Raise input gain.`,
-      }
-    }
-    return { status: "pass", detail: `Live signal detected (peak ${dbStr}).` }
-  } catch (e) {
+  if (peak < 0.02) {
     return {
       status: "warning",
-      detail: `Mic permission denied or unavailable (${e})`,
+      detail: `Low signal (peak ${level}). Raise input gain.`,
     }
-  } finally {
-    stream?.getTracks().forEach((t) => t.stop())
-    await ctx?.close().catch(() => {})
+  }
+  return { status: "pass", detail: `Live signal detected (peak ${level}).` }
+}
+
+export async function probeAudioLevel(
+  deviceId: string | null,
+  gain: number
+): Promise<{ input: Check; sound: Check }> {
+  try {
+    const { deviceName, peakRms } = await invoke<InputProbe>(
+      "probe_audio_input",
+      {
+        deviceId,
+        gain,
+      }
+    )
+    const name = deviceName || "Unknown microphone"
+    const fallback = deviceId && deviceId !== deviceName
+    return {
+      input: fallback
+        ? {
+            status: "warning",
+            detail: `${deviceId} unavailable. Using ${name}.`,
+          }
+        : { status: "pass", detail: name },
+      sound: soundCheck(peakRms),
+    }
+  } catch (error) {
+    return {
+      input: { status: "fail", detail: `Cannot open microphone. ${error}` },
+      sound: { status: "warning", detail: "Sound check unavailable." },
+    }
   }
 }

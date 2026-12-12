@@ -22,6 +22,43 @@ pub fn get_audio_devices(
     rhema_audio::device::enumerate_devices().map_err(|e| e.to_string())
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputProbe {
+    device_name: String,
+    peak_rms: Option<f32>,
+}
+
+/// Measure the service input without saving audio or sharing the Settings meter.
+#[tauri::command]
+pub async fn probe_audio_input(device_id: Option<String>, gain: f32) -> Result<InputProbe, String> {
+    tokio::task::spawn_blocking(move || {
+        let config = AudioConfig {
+            device_id,
+            gain: gain.clamp(0.0, 2.0),
+            sample_rate: 16_000,
+        };
+        let (tx, rx) = crossbeam_channel::bounded(64);
+        let capture = rhema_audio::capture::start(config, tx).map_err(|e| e.to_string())?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let mut peak_rms: Option<f32> = None;
+        while std::time::Instant::now() < deadline {
+            let Ok(frame) = rx.recv_deadline(deadline) else { break };
+            let rms = rhema_audio::meter::compute_level(&frame.samples).rms;
+            peak_rms = Some(peak_rms.unwrap_or_default().max(rms));
+        }
+        if let Some(error) = capture.take_error() {
+            return Err(error);
+        }
+        Ok(InputProbe {
+            device_name: capture.device_name().to_owned(),
+            peak_rms,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Start a standalone audio capture loop for device testing. Reads the same
 /// 16 kHz mono i16 samples the STT pipeline would see, computes RMS/peak,
 /// downsamples to a small waveform window, and emits both at ~30 Hz. Stops
