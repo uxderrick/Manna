@@ -1,7 +1,6 @@
 import { probeAudioLevel } from "./preflight-audio-probe"
 import { prepareSpeechReadiness } from "@/lib/speech-readiness"
 import { useState, useEffect } from "react"
-import { invoke } from "@tauri-apps/api/core"
 import { useSettingsStore } from "@/stores"
 import { persistRecordAudio } from "@/stores/settings-store"
 import { Button } from "@/components/ui/button"
@@ -43,32 +42,12 @@ function PreflightChecklistContent({ onOpenChange, onStart }: Omit<PreflightChec
         settings.sttProvider === "deepgram" ? settings.deepgramApiKey : settings.assemblyAiApiKey)
       const results: CheckItem[] = []
 
-      // Check 1: Audio device
-      try {
-        const devices = await invoke<Array<{ name: string }> >("get_audio_devices")
-        if (devices.length > 0) {
-          results.push({
-            label: "Audio Input",
-            status: "pass",
-            detail: devices[0].name || "Microphone detected",
-            icon: <Mic className="size-4" />,
-          })
-        } else {
-          results.push({
-            label: "Audio Input",
-            status: "fail",
-            detail: "No microphone found. Connect a mic and try again.",
-            icon: <Mic className="size-4" />,
-          })
-        }
-      } catch {
-        results.push({
-          label: "Audio Input",
-          status: "warning",
-          detail: "Could not detect audio devices",
-          icon: <Mic className="size-4" />,
-        })
-      }
+      results.push({
+        label: "Audio Input",
+        status: "checking",
+        detail: settings.audioDeviceId || "System default",
+        icon: <Mic className="size-4" />,
+      })
 
       // Check 2: API Key
       if (settings.sttProvider === "deepgram") {
@@ -110,13 +89,12 @@ function PreflightChecklistContent({ onOpenChange, onStart }: Omit<PreflightChec
       if (cancelled) return
       setChecks([...results])
 
-      const [soundResult, connectionResult] = await Promise.all([probeAudioLevel(), speechConnection])
-      results[soundIndex] = {
-        label: "Sound Check",
-        status: soundResult.status,
-        detail: soundResult.detail,
-        icon: <Volume2 className="size-4" />,
-      }
+      const [audio, connectionResult] = await Promise.all([
+        probeAudioLevel(settings.audioDeviceId, settings.gain),
+        speechConnection,
+      ])
+      results[0] = { ...results[0], ...audio.input }
+      results[soundIndex] = { ...results[soundIndex], ...audio.sound }
 
       if (cloud) results[results.length - 1] = {label: "Speech Connection", ...connectionResult, icon: <CheckCircle2 className="size-4" />}
       else results[1] = { label: "Whisper (Local)", ...connectionResult, icon: <Key className="size-4" /> }
