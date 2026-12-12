@@ -31,6 +31,13 @@ def digest(path):
     return result.hexdigest()
 
 
+def reject_bundled_ndi(installed):
+    for path in installed.rglob("*"):
+        name = path.name.lower()
+        if name.startswith(("processing.ndi.", "libndi.so", "libndi.dylib")):
+            raise ValueError(f"Bundled NDI file: {path}")
+
+
 def validate(source, lock):
     for relative, expected in lock["files"].items():
         path = source / relative

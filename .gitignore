@@ -74,3 +74,6 @@ __pycache__/
 /songs/
 # Church-specific artwork belongs to the device, not the public installer.
 /.private-church-assets/
+
+# Vendor runtimes are installed separately.
+/sdk/ndi/

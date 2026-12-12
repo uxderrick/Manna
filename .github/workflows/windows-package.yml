@@ -85,7 +85,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Build resource download failed' }
           if ((Get-FileHash artifacts/source/windows-standard-sources.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:RESOURCE_SHA256) { throw 'Build resource checksum mismatch' }
           Expand-Archive artifacts/source/windows-standard-sources.zip -DestinationPath artifacts/windows-sources
-      - run: bun run download:ndi-sdk --platform windows
       - run: python -m unittest discover -s scripts -p test_standard_package.py
       - run: python -m unittest discover -s scripts -p test_windows_verifier.py
       - run: bun run test:run

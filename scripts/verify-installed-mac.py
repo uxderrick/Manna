@@ -70,6 +70,7 @@ def main():
                 subprocess.run(["xcrun", "stapler", "validate", str(target)], check=True, capture_output=True)
             subprocess.run(["spctl", "--assess", "--type", "execute", "--verbose=2", str(installed)], check=True, capture_output=True)
             subprocess.run(["spctl", "--assess", "--type", "open", "--context", "context:primary-signature", "--verbose=2", str(args.dmg.resolve())], check=True, capture_output=True)
+        standard.reject_bundled_ndi(installed)
         resources = installed / "Contents/Resources"
         manifest = json.loads((resources / "standard-package.json").read_text())
         standard.validate(resources, manifest)

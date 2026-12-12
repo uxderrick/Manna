@@ -106,7 +106,7 @@ pub struct NdiSessionInfo {
 pub enum NdiError {
     #[error("NDI source name must not be empty")]
     EmptySourceName,
-    #[error("unable to locate NDI library at {0}")]
+    #[error("Install the NDI 6 Runtime from NDI and restart Manna. Missing {0}")]
     LibraryNotFound(String),
     #[error("failed to load NDI library: {0}")]
     LibraryLoad(String),
@@ -160,7 +160,6 @@ impl NdiRuntime {
         &mut self,
         session_id: String,
         request: NdiStartRequest,
-        resource_dir: &Path,
     ) -> Result<NdiSessionInfo, NdiError> {
         // Stop existing session with this ID if running
         if let Some(existing) = self.sessions.remove(&session_id) {
@@ -172,7 +171,7 @@ impl NdiRuntime {
             "NDI[{session_id}]: starting session '{}'",
             request.source_name
         );
-        let session = ActiveNdiSession::create(request, resource_dir)?;
+        let session = ActiveNdiSession::create(request)?;
         let info = session.info.clone();
         log::info!(
             "NDI[{session_id}]: session active — {}x{} @ {}fps",
@@ -242,18 +241,13 @@ impl ActiveNdiSession {
         clippy::needless_pass_by_value,
         reason = "request fields are destructured and moved into the session"
     )]
-    fn create(request: NdiStartRequest, resource_dir: &Path) -> Result<Self, NdiError> {
+    fn create(request: NdiStartRequest) -> Result<Self, NdiError> {
         let source_name = request.source_name.trim().to_string();
         if source_name.is_empty() {
             return Err(NdiError::EmptySourceName);
         }
 
-        // Source-tree fallback is available only in development builds.
-        #[cfg(debug_assertions)]
-        let dev_root = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."));
-        #[cfg(not(debug_assertions))]
-        let dev_root: Option<PathBuf> = None;
-        let library_path = resolve_library_path(resource_dir, dev_root.as_deref())?;
+        let library_path = installed_runtime()?;
         // SAFETY: library_path was validated to exist by resolve_library_path()
         let library = unsafe { Library::new(&library_path) }
             .map_err(|e| NdiError::LibraryLoad(e.to_string()))?;
@@ -416,31 +410,36 @@ impl Drop for ActiveNdiSession {
     }
 }
 
-fn resolve_library_path(resource_dir: &Path, dev_root: Option<&Path>) -> Result<PathBuf, NdiError> {
-    let candidates: Vec<&str> = if cfg!(target_os = "macos") {
-        vec!["sdk/ndi/macos/libndi.dylib"]
-    } else if cfg!(target_os = "windows") {
-        vec!["sdk/ndi/windows/Processing.NDI.Lib.x64.dll"]
-    } else {
-        vec![
-            "sdk/ndi/linux/libndi.so",
-            "sdk/ndi/linux/x86_64/libndi.so.6",
-            "sdk/ndi/linux/libndi.so.6",
-        ]
-    };
+#[cfg(target_os = "windows")]
+const LIBRARY: &str = "Processing.NDI.Lib.x64.dll";
+#[cfg(target_os = "macos")]
+const LIBRARY: &str = "libndi.dylib";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const LIBRARY: &str = "libndi.so.6";
 
-    let mut searched = Vec::new();
-    for root in std::iter::once(resource_dir).chain(dev_root) {
-        for candidate in &candidates {
-            let absolute = root.join(candidate);
-            if absolute.is_file() {
-                return Ok(absolute);
-            }
-            searched.push(absolute.display().to_string());
-        }
-    }
+fn installed_runtime() -> Result<PathBuf, NdiError> {
+    let configured = std::env::var_os("NDI_RUNTIME_DIR_V6").map(PathBuf::from);
+    #[cfg(target_os = "windows")]
+    let defaults: &[&str] = &[];
+    #[cfg(not(target_os = "windows"))]
+    let defaults = &["/usr/local/lib", "/usr/lib"];
+    resolve_library_path(
+        configured
+            .as_deref()
+            .into_iter()
+            .chain(defaults.iter().map(Path::new)),
+    )
+}
 
-    Err(NdiError::LibraryNotFound(searched.join(", ")))
+fn resolve_library_path<'a>(
+    directories: impl Iterator<Item = &'a Path>,
+) -> Result<PathBuf, NdiError> {
+    // Never load from a relative path, the checkout or bundled resources.
+    directories
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(LIBRARY))
+        .find(|file| file.is_file())
+        .ok_or_else(|| NdiError::LibraryNotFound(LIBRARY.to_owned()))
 }
 
 fn load_symbol<'a, T>(
@@ -459,44 +458,35 @@ fn load_symbol<'a, T>(
 mod tests {
     use super::*;
 
-    fn library_fixture(root: &Path) -> PathBuf {
-        let relative = if cfg!(target_os = "macos") {
-            "sdk/ndi/macos/libndi.dylib"
-        } else if cfg!(target_os = "windows") {
-            "sdk/ndi/windows/Processing.NDI.Lib.x64.dll"
-        } else {
-            "sdk/ndi/linux/libndi.so"
-        };
-        let library = root.join(relative);
-        std::fs::create_dir_all(library.parent().unwrap()).unwrap();
-        std::fs::write(&library, b"fixture; resolver must not load NDI").unwrap();
-        library
+    #[test]
+    fn ndi_is_optional_until_a_sender_is_requested() {
+        let runtime = NdiRuntime::default();
+        assert!(!runtime.any_active());
+        let empty = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            resolve_library_path([Path::new("."), empty.path()].into_iter()),
+            Err(NdiError::LibraryNotFound(_))
+        ));
     }
 
     #[test]
-    fn library_resolution_uses_installed_resources_without_source_checkout() {
-        let installed = tempfile::tempdir().unwrap();
-        let expected = library_fixture(installed.path());
+    fn resolves_an_external_runtime_and_skips_directories() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        std::fs::create_dir(first.path().join(LIBRARY)).unwrap();
+        let expected = second.path().join(LIBRARY);
+        std::fs::write(&expected, b"fixture").unwrap();
         assert_eq!(
-            resolve_library_path(installed.path(), None).unwrap(),
+            resolve_library_path([first.path(), second.path()].into_iter()).unwrap(),
             expected
         );
     }
 
     #[test]
-    fn installed_runtime_loads_and_exports_required_functions_without_initializing_ndi() {
-        let installed = tempfile::tempdir().unwrap();
-        let bundled_library = library_fixture(installed.path());
-        let relative = bundled_library.strip_prefix(installed.path()).unwrap();
-        let tracked_library = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../..")
-            .join(relative);
-        std::fs::copy(tracked_library, &bundled_library).unwrap();
-
-        let resolved = resolve_library_path(installed.path(), None).unwrap();
-        assert_eq!(resolved, bundled_library);
-        // SAFETY: This test loads the tracked platform SDK and only inspects exports.
-        // It never calls NDI initialization or creates an NDI sender.
+    #[ignore = "requires a separately installed NDI 6 runtime"]
+    fn installed_runtime_exports_required_functions() {
+        let resolved = installed_runtime().unwrap();
+        // SAFETY: Only inspect exports in the operator-installed runtime.
         let library = unsafe { Library::new(resolved) }.unwrap();
         for (symbol, name) in [
             (b"NDIlib_initialize\0".as_slice(), "NDIlib_initialize"),
@@ -511,49 +501,5 @@ mod tests {
             // Resolve addresses only; do not invoke any SDK function.
             load_symbol::<*const c_void>(&library, symbol, name).unwrap();
         }
-    }
-
-    #[test]
-    fn library_resolution_prefers_installed_resources_over_development_sdk() {
-        let installed = tempfile::tempdir().unwrap();
-        let development = tempfile::tempdir().unwrap();
-        let expected = library_fixture(installed.path());
-        library_fixture(development.path());
-        assert_eq!(
-            resolve_library_path(installed.path(), Some(development.path())).unwrap(),
-            expected
-        );
-    }
-
-    #[test]
-    fn library_resolution_can_use_explicit_development_sdk() {
-        let installed = tempfile::tempdir().unwrap();
-        let development = tempfile::tempdir().unwrap();
-        let expected = library_fixture(development.path());
-        assert_eq!(
-            resolve_library_path(installed.path(), Some(development.path())).unwrap(),
-            expected
-        );
-    }
-
-    #[test]
-    fn library_resolution_does_not_fall_back_to_source_checkout_without_development_root() {
-        let installed = tempfile::tempdir().unwrap();
-        assert!(matches!(
-            resolve_library_path(installed.path(), None),
-            Err(NdiError::LibraryNotFound(_))
-        ));
-    }
-
-    #[test]
-    fn library_resolution_rejects_directory_with_library_filename() {
-        let installed = tempfile::tempdir().unwrap();
-        let library = library_fixture(installed.path());
-        std::fs::remove_file(&library).unwrap();
-        std::fs::create_dir(&library).unwrap();
-        assert!(matches!(
-            resolve_library_path(installed.path(), None),
-            Err(NdiError::LibraryNotFound(_))
-        ));
     }
 }

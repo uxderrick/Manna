@@ -13,6 +13,22 @@ standard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(standard)
 
 
+class OptionalNdiTests(unittest.TestCase):
+    def test_installed_package_excludes_vendor_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            standard.reject_bundled_ndi(root)
+            nested = root / "resources"
+            nested.mkdir()
+            for name in ("Processing.NDI.Lib.x64.dll", "libndi.dylib", "libndi.so.6", "Processing.NDI.Lib.h"):
+                with self.subTest(name=name):
+                    file = nested / name
+                    file.touch()
+                    with self.assertRaisesRegex(ValueError, "Bundled NDI file"):
+                        standard.reject_bundled_ndi(root)
+                    file.unlink()
+
+
 class StandardPackageTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

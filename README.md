@@ -151,11 +151,13 @@ Enter keys in **Settings → API Keys**. Deepgram, AssemblyAI, and DeepSeek have
 
 A local Whisper service does not require cloud speech keys. Website publishing and Comms360 SMS use separate device configuration; do not assume an API key in this table enables them.
 
-For optional NDI library preparation:
+### Optional NDI output
 
-```sh
-bun run download:ndi-sdk
-```
+Manna runs without NDI. For NDI output, install the NDI 6 Runtime separately
+from [NDI](https://ndi.video/) and restart Manna. Manna never downloads it.
+The runtime installer should set `NDI_RUNTIME_DIR_V6` to the absolute directory
+containing the library. On macOS and Linux, Manna also checks `/usr/local/lib`
+and `/usr/lib`. Only starting an NDI output loads the library.
 
 ## Checks and packaging
 

@@ -1,6 +1,5 @@
 """Verify an internal Windows NSIS installation without microphone or paid calls."""
 import argparse
-import ctypes
 import importlib.util
 import json
 import os
@@ -55,6 +54,7 @@ def main():
     manifest = json.loads((installed / "standard-package.json").read_text())
     if manifest["speech"]["model"] != "Base English":
         raise ValueError("Windows package must include Base English")
+    standard.reject_bundled_ndi(installed)
     standard.validate(installed, manifest)
     for name in ("vcruntime140.dll", "msvcp140.dll"):
         if not (installed / name).is_file():
@@ -79,12 +79,9 @@ def main():
     standard.validate(installed, manifest)
     if list(installed.rglob("*-wal")) or list(installed.rglob("*-shm")):
         raise ValueError("App wrote SQLite journals into resources")
-    ndi = ctypes.WinDLL(str(installed / "sdk/ndi/windows/Processing.NDI.Lib.x64.dll"))
-    ndi.NDIlib_version.restype = ctypes.c_char_p
-    ndi_version = ndi.NDIlib_version().decode()
     report.update(installer=str(installer), installer_sha256=standard.digest(installer), installer_bytes=installer.stat().st_size,
                   install_signature=install_signature, app_signature=app_signature, publisher_verified=bool(args.require_publisher),
-                  installed=str(installed), resources_unchanged=True, provider_calls=False, ndi_version=ndi_version,
+                  installed=str(installed), resources_unchanged=True, provider_calls=False, ndi_bundled=False,
                   process_wall_seconds=round(time.perf_counter()-started, 3), restricted_path=True)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2)+"\n")
