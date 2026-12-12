@@ -8,6 +8,9 @@ use crate::types::{Detection, DetectionSource, VerseRef};
 /// Minimum number of words in a transcript window for quotation matching.
 const MIN_WINDOW_WORDS: usize = 6;
 
+/// Two incidental words can cover half of a short verse after stop-word removal.
+const MIN_DISTINCT_MATCHES: usize = 3;
+
 /// Minimum fraction of verse words that must appear in the transcript window.
 const MIN_WORD_OVERLAP: f64 = 0.50;
 
@@ -68,7 +71,7 @@ impl QuotationMatcher {
             let words = text_to_words(&v.text);
             let word_count = words.len();
 
-            if word_count < 3 {
+            if word_count < MIN_DISTINCT_MATCHES {
                 continue; // Skip very short verses
             }
 
@@ -145,6 +148,9 @@ impl QuotationMatcher {
 
                 // Score candidates by word overlap
                 for (idx, hit_count) in verse_hits {
+                    if hit_count < MIN_DISTINCT_MATCHES {
+                        continue;
+                    }
                     let verse = &self.verses[idx];
                     #[expect(clippy::cast_precision_loss, reason = "word counts are small enough for f64 precision")]
                     let overlap = hit_count as f64 / verse.word_count as f64;
@@ -160,7 +166,13 @@ impl QuotationMatcher {
 
         // Sort by overlap and take top results
         let mut results: Vec<(usize, f64)> = candidates.into_iter().collect();
-        results.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        // Equal coverage favors the longer quotation, then stable index order.
+        results.sort_by(|(a, left), (b, right)| {
+            right
+                .total_cmp(left)
+                .then_with(|| self.verses[*b].word_count.cmp(&self.verses[*a].word_count))
+                .then_with(|| a.cmp(b))
+        });
         results.truncate(MAX_RESULTS);
 
         #[expect(clippy::cast_possible_truncation, reason = "timestamp millis won't exceed u64 for centuries")]
@@ -252,6 +264,50 @@ mod tests {
                 text: "But they that wait upon the Lord shall renew their strength they shall mount up with wings as eagles they shall run and not be weary and they shall walk and not faint".to_string(),
             },
         ]
+    }
+
+    fn exodus_matcher() -> QuotationMatcher {
+        QuotationMatcher::build(vec![QuotationVerse {
+            id: 1,
+            book_number: 2,
+            book_name: "Exodus".into(),
+            chapter: 33,
+            verse: 18,
+            text: "And he said, “Please, show me Your glory.”".into(),
+        }])
+    }
+
+    #[test]
+    fn opening_a_bible_does_not_quote_exodus() {
+        let matcher = exodus_matcher();
+        let hits = matcher.match_transcript("Please open your Bibles to the Book of John.");
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn short_quotation_with_three_distinct_matches_is_preserved() {
+        let matcher = exodus_matcher();
+        let hits = matcher.match_transcript("Moses asked God to show me your glory");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].verse_id, Some(1));
+    }
+
+    #[test]
+    fn complete_quotation_outranks_shorter_fragments_with_equal_coverage() {
+        let mut verses: Vec<_> = (1..=6)
+            .map(|id| QuotationVerse {
+                id,
+                book_number: 1,
+                book_name: "Genesis".into(),
+                chapter: 1,
+                verse: 1,
+                text: "faith hope love".into(),
+            })
+            .collect();
+        let quote = "faith hope love mercy peace grace";
+        verses[5].text = quote.into();
+        let hits = QuotationMatcher::build(verses).match_transcript(quote);
+        assert_eq!(hits[0].verse_id, Some(6));
     }
 
     #[test]
