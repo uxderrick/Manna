@@ -20,6 +20,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
+use crate::audio_pacing::{AudioPacer, BATCH_MS, QUEUED_BATCHES};
 use crate::error::SttError;
 use crate::types::TranscriptEvent;
 
@@ -27,6 +28,28 @@ const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// Batch up to 250ms of audio before sending (at 16kHz, that is 4000 samples).
 const BATCH_SAMPLES: usize = 4000;
+
+enum WsCommand {
+    Audio(Vec<u8>),
+    KeepAlive,
+    Close,
+}
+
+/// Stop at control messages so even a delayed final packet precedes Close.
+fn combine_due_audio(
+    data: &mut Vec<u8>,
+    rx: &mut mpsc::Receiver<WsCommand>,
+    extra: usize,
+) -> Option<WsCommand> {
+    for _ in 0..extra {
+        match rx.try_recv() {
+            Ok(WsCommand::Audio(next)) => data.extend_from_slice(&next),
+            Ok(command) => return Some(command),
+            Err(_) => break,
+        }
+    }
+    None
+}
 
 /// Per-provider customization of the shared WebSocket runtime.
 ///
@@ -295,16 +318,16 @@ async fn try_connect<P: WsProvider>(
     let keepalive = provider.keepalive_frame();
     let close_frame = provider.close_frame();
 
-    #[allow(clippy::items_after_statements)]
-    enum WsCommand {
-        Audio(Vec<u8>),
-        KeepAlive,
-        Close,
-    }
-    // Keep AssemblyAI's outbound queue near one second, rather than 16 seconds.
-    let capacity = if realtime_rate.is_some() { 4 } else { 64 };
+    // Four queued packets plus the one being written cover 500 ms of live audio.
+    let capacity = if realtime_rate.is_some() {
+        QUEUED_BATCHES
+    } else {
+        64
+    };
     let (ws_tx, mut ws_rx) = tokio::sync::mpsc::channel::<WsCommand>(capacity);
-    let batch_samples = realtime_rate.map_or(BATCH_SAMPLES, |rate| (rate / 10).max(1) as usize);
+    let batch_samples = realtime_rate.map_or(BATCH_SAMPLES, |rate| {
+        (u64::from(rate) * BATCH_MS / 1000).max(1) as usize
+    });
     let min_batch_bytes = realtime_rate.map_or(0, |rate| (rate / 20).max(1) as usize * 2);
 
     // Blocking audio reader: crossbeam → tokio channel.
@@ -386,18 +409,33 @@ async fn try_connect<P: WsProvider>(
         let mut sent_audio = false;
         let mut pacer = realtime_rate
             .and_then(std::num::NonZeroU32::new)
-            .map(crate::audio_pacing::AudioPacer::new);
-        while let Some(cmd) = ws_rx.recv().await {
+            .map(AudioPacer::new);
+        let mut pending = None;
+        loop {
+            let cmd = if let Some(command) = pending.take() {
+                command
+            } else if let Some(command) = ws_rx.recv().await {
+                command
+            } else {
+                break;
+            };
             match cmd {
-                WsCommand::Audio(data) => {
+                WsCommand::Audio(mut data) => {
                     if let Some(pacer) = &mut pacer {
                         let deadline = pacer.deadline(std::time::Instant::now());
-                        tokio::time::sleep_until(deadline.into()).await;
+                        if deadline > std::time::Instant::now() {
+                            tokio::time::sleep_until(deadline.into()).await;
+                        }
                         if writer_cancelled.load(Ordering::SeqCst) {
                             let _ = write.send(Message::Text(close_frame.clone().into())).await;
                             let _ = write.close().await;
                             break;
                         }
+                    }
+                    let started = std::time::Instant::now();
+                    if let Some(pacer) = &pacer {
+                        pending =
+                            combine_due_audio(&mut data, &mut ws_rx, pacer.extra_batches(started));
                     }
                     let samples = data.len() / 2;
                     if let Err(e) = write.send(Message::Binary(data.into())).await {
@@ -409,7 +447,7 @@ async fn try_connect<P: WsProvider>(
                         timing.sent(samples);
                     }
                     if let Some(pacer) = &mut pacer {
-                        pacer.sent(samples, std::time::Instant::now());
+                        pacer.sent(samples, started, std::time::Instant::now());
                     }
                     if !sent_audio {
                         log::info!("{tag}: first audio batch sent");
@@ -510,6 +548,25 @@ async fn try_connect<P: WsProvider>(
 mod prepared_connection_tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn delayed_audio_preserves_sample_order_and_the_close_command() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut data = vec![1; 3200];
+        tx.try_send(WsCommand::Audio(vec![2; 3200])).unwrap();
+        tx.try_send(WsCommand::Audio(vec![3; 1600])).unwrap();
+        tx.try_send(WsCommand::Close).unwrap();
+
+        assert!(combine_due_audio(&mut data, &mut rx, 1).is_none());
+        assert_eq!(data, [vec![1; 3200], vec![2; 3200]].concat());
+        assert!(matches!(
+            combine_due_audio(&mut data, &mut rx, 2),
+            Some(WsCommand::Close)
+        ));
+        assert_eq!(&data[6400..], &[3; 1600]);
+        assert!(rx.is_empty());
+    }
+
     struct LocalAssemblyAI {
         url: String,
         client: crate::AssemblyAIClient,
