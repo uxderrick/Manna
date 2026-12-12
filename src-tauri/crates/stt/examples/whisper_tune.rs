@@ -3,6 +3,11 @@
 use std::{error::Error, fs, time::Instant};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
+// GGML queries the Windows registry for CPU details in this standalone example.
+#[cfg(windows)]
+#[link(name = "advapi32")]
+extern "system" {}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().collect();
     let bytes = fs::read(&args[2])?;
