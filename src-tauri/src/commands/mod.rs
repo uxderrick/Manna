@@ -12,6 +12,7 @@ pub mod service_plan;
 pub mod session;
 pub mod song_detection;
 pub mod songs;
+pub mod content_import;
 pub mod storage;
 pub mod stt;
 pub mod summarize;

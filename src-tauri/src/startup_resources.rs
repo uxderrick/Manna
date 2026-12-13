@@ -55,6 +55,20 @@ pub fn prepare(app: &tauri::App) -> ResourceHealth {
     health
 }
 
+/// Validate the bundled resource before attaching optional imported Bibles.
+/// A damaged user store must not prevent the bundled Bibles from loading.
+pub fn checked_bible_with_user(path: &Path, user: Option<&Path>) -> Result<BibleDb, String> {
+    let bundled = checked_bible(path)?;
+    let Some(user) = user else { return Ok(bundled) };
+    match BibleDb::open_with_user(path, user) {
+        Ok(bible) => Ok(bible),
+        Err(error) => {
+            log::warn!("Imported Bibles unavailable ({error}); using bundled Bibles only");
+            Ok(bundled)
+        }
+    }
+}
+
 /// Opening `SQLite` alone does not detect an empty database or missing Bible tables.
 pub fn checked_bible(path: &Path) -> Result<BibleDb, String> {
     let bible = BibleDb::open(path).map_err(|e| e.to_string())?;
@@ -123,6 +137,44 @@ pub fn finish(app: &tauri::App, mut health: ResourceHealth) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn bundled_fixture(path: &Path) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(include_str!("../../data/schema.sql")).unwrap();
+        conn.execute_batch("INSERT INTO translations (abbreviation, title, language, license) VALUES ('KJV', 'King James', 'en', 'PD');
+            INSERT INTO books (translation_id, book_number, name, abbreviation, testament) VALUES (1, 1, 'Genesis', 'Gen', 'OT');
+            INSERT INTO verses (translation_id, book_id, book_number, book_name, book_abbreviation, chapter, verse, text) VALUES (1, 1, 1, 'Genesis', 'Gen', 1, 1, 'In the beginning God created the heaven and earth.');").unwrap();
+    }
+
+    #[test]
+    fn checked_startup_keeps_imported_bibles_across_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundled = dir.path().join("rhema.db");
+        let user = dir.path().join("user-bibles.db");
+        bundled_fixture(&bundled);
+        let bible = checked_bible_with_user(&bundled, Some(&user)).unwrap();
+        let parsed = rhema_bible::import::parse_osis(r#"<osis><osisText osisIDWork="TEST"><div type="book" osisID="Gen"><verse osisID="Gen.1.1">Imported text</verse></div></osisText></osis>"#, "test").unwrap();
+        bible.import_bible(&parsed, false).unwrap();
+        drop(bible);
+        let reopened = checked_bible_with_user(&bundled, Some(&user)).unwrap();
+        assert_eq!(reopened.list_translations().unwrap().len(), 2);
+        assert!(reopened.get_verse(1, 1, 1, 1).unwrap().is_some());
+    }
+
+    #[test]
+    fn corrupt_user_store_does_not_break_bundled_bibles_or_bypass_resource_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundled = dir.path().join("rhema.db");
+        let user = dir.path().join("user-bibles.db");
+        bundled_fixture(&bundled);
+        std::fs::write(&user, b"not sqlite").unwrap();
+        let bible = checked_bible_with_user(&bundled, Some(&user)).unwrap();
+        assert_eq!(bible.list_translations().unwrap().len(), 1);
+        assert!(bible.user_store().is_none());
+        let missing = dir.path().join("missing.db");
+        assert!(checked_bible_with_user(&missing, Some(&user)).is_err());
+        assert!(!missing.exists());
+    }
+
     #[test]
     fn an_empty_sqlite_file_is_not_a_ready_bible() {
         let temp = tempfile::tempdir().unwrap();

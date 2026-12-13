@@ -800,7 +800,7 @@ pub fn songs_changed(app: &AppHandle) {
 }
 
 /// Saving can change lyrics without changing the count, timestamp or byte length.
-fn refresh_lyrics(runtime: &SongDetectionRuntime, db: &DbState) -> Result<(), String> {
+pub(super) fn refresh_lyrics(runtime: &SongDetectionRuntime, db: &DbState) -> Result<(), String> {
     if runtime.songs_mode.load(Ordering::Relaxed) {
         runtime.lyrics.refresh(true, || load_lyrics(db))?;
     } else {
@@ -1073,6 +1073,55 @@ mod tests {
         runtime.window.lock().unwrap().clear();
         assert_eq!(lyrics_payload(&runtime, "gentle waves rolling on the golden sand").unwrap().matches[0].song_id, "new");
         assert!(lyrics_payload(&runtime, "bright stars shining in the evening sky").unwrap().matches.is_empty());
+    }
+
+    #[test]
+    fn content_import_updates_active_detection_without_reviving_old_evidence() {
+        assert_import_refresh(false);
+    }
+
+    #[test]
+    fn service_import_updates_active_detection_without_reviving_old_evidence() {
+        assert_import_refresh(true);
+    }
+
+    fn assert_import_refresh(service: bool) {
+        use rhema_notes::import::{ImportedSong, ParsedSource, Section, SectionKind, SOURCE_CCLI};
+        let db = Mutex::new(SessionDb::open(std::path::Path::new(":memory:")).unwrap());
+        let runtime = SongDetectionRuntime::default();
+        runtime.songs_mode.store(true, Ordering::Relaxed);
+        ensure_lyrics(&runtime, &db).unwrap();
+        let parsed = |line: &str| {
+            let song = ImportedSong { id: "import-test".into(), source: SOURCE_CCLI,
+                title: "Imported song".into(), author: None,
+                sections: vec![Section { kind: SectionKind::Verse, lines: vec![line.into()] }] };
+            if service {
+                ParsedSource { services: vec![rhema_notes::import::ImportedService {
+                    origin: Some("test-service".into()), name: "Sunday".into(), source: SOURCE_CCLI,
+                    items: vec![rhema_notes::import::ServiceItem::Song(song)],
+                }], ..Default::default() }
+            } else {
+                ParsedSource { songs: vec![song], ..Default::default() }
+            }
+        };
+        let first = "Bright stars shining in the evening sky";
+        let second = "Gentle waves rolling on the golden sand";
+        let report = super::super::content_import::import_songs_and_refresh(&db, &runtime, parsed(first), false).unwrap();
+        assert_eq!(report.imported, 1);
+        assert_eq!(lyrics_payload(&runtime, first).unwrap().matches[0].song_id, "import-test");
+        runtime.window.lock().unwrap().clear();
+        let report = super::super::content_import::import_songs_and_refresh(&db, &runtime, parsed(second), true).unwrap();
+        assert_eq!(report.updated, 1);
+        assert!(lyrics_payload(&runtime, first).unwrap().matches.is_empty());
+        runtime.window.lock().unwrap().clear();
+        assert_eq!(lyrics_payload(&runtime, second).unwrap().matches[0].song_id, "import-test");
+        // Imports while Songs mode is off must invalidate the prior snapshot too.
+        runtime.songs_mode.store(false, Ordering::Relaxed);
+        super::super::content_import::import_songs_and_refresh(&db, &runtime, parsed(first), true).unwrap();
+        runtime.songs_mode.store(true, Ordering::Relaxed);
+        ensure_lyrics(&runtime, &db).unwrap();
+        runtime.window.lock().unwrap().clear();
+        assert_eq!(lyrics_payload(&runtime, first).unwrap().matches[0].song_id, "import-test");
     }
 
     fn fp(id: &str, source: &str, dim: usize) -> SongFingerprint {

@@ -15,6 +15,7 @@ type ContextSearchDoc = SemanticSearchResult
 const DEFAULT_LIMIT = 15
 const MIN_SIMILARITY = 0.55
 
+let cacheGeneration = 0
 const fuseByTranslation = new Map<number, Fuse<ContextSearchDoc>>()
 
 function normalizeQuery(query: string) {
@@ -40,9 +41,11 @@ async function getFuseIndex(translationId: number): Promise<Fuse<ContextSearchDo
   const existing = fuseByTranslation.get(translationId)
   if (existing) return existing
 
+  const generation = cacheGeneration
   const rows = await invoke<VerseSearchRow[]>("get_translation_verses_for_search", {
     translationId,
   })
+  if (generation !== cacheGeneration) return getFuseIndex(translationId)
   const docs = rows.map(rowToDoc)
 
   const fuse = new Fuse(docs, {
@@ -68,6 +71,7 @@ function fuseScoreToSimilarity(score: number | undefined) {
 }
 
 export function clearContextSearchCache(translationId?: number) {
+  cacheGeneration += 1
   if (translationId == null) {
     fuseByTranslation.clear()
     return

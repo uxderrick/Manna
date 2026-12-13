@@ -151,6 +151,11 @@ impl SessionDb {
                 updated_at  INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS imported_templates (
+                origin TEXT PRIMARY KEY,
+                template_id INTEGER NOT NULL REFERENCES service_plan_templates(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS service_plan_items (
                 id                      INTEGER PRIMARY KEY AUTOINCREMENT,
                 plan_id                 INTEGER NOT NULL,

@@ -120,6 +120,34 @@ it("Go Live presents and scrolls to the detected line, not the song header", asy
   expect(scrolled.at(-1)?.textContent).toContain("Line 24")
   expect(scrolled.at(-1)?.dataset.queueActive).toBe("true")
 })
+it("an imported arrangement goes live at the detected stanza without inserting extra choruses", async () => {
+  const imported: Song = {
+    ...song,
+    id: "import-library-openlp-1",
+    source: "openlp",
+    lineMode: "stanza-pair",
+    stanzas: ["Opening chorus", "First verse", "Second verse", "Opening chorus"].map((line, i) => ({
+      id: `v${i + 1}`, kind: "verse", lines: [line],
+    })),
+  }
+  useSongStore.setState({ songs: [imported] })
+  await act(async () => root.render(<><QueuePanel /><SongMatchCard match={{
+    ...match, songId: imported.id, stanza: 2, line: "Second verse",
+  }} /></>))
+  await act(async () => {
+    Array.from(container.querySelectorAll("button"))
+      .find((b) => b.textContent?.trim() === "Go Live")!.click()
+  })
+  await flushFrames()
+  const queue = useQueueStore.getState()
+  expect(queue.items.map((item) => item.kind === "song-stanza" ? item.text : null)).toEqual([
+    "Opening chorus", "First verse", "Second verse", "Opening chorus",
+  ])
+  expect(queue.activeIndex).toBe(2)
+  expect(scrolled.at(-1)?.textContent).toContain("Second verse")
+  expect(useBroadcastStore.getState().liveVerse?.segments[0].text).toBe("Second verse")
+})
+
 it("a historical selection does not learn unrelated audio as that old song", async () => {
   await act(async () => root.render(<SongMatchCard match={match} earlier />))
   await act(async () => {

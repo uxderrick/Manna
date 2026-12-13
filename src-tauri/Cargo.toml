@@ -68,6 +68,7 @@ rhema-notes = { path = "crates/notes" }
 rhema-songmatch = { path = "crates/songmatch" }
 crossbeam-channel = "0.5"
 dirs = "6"
+rusqlite = { version = "0.34", features = ["bundled"] }
 dotenvy = "0.15"
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
@@ -82,7 +83,7 @@ infer = "0.22"
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native"] }
 uuid = { version = "1", features = ["v4"] }
 
-rusqlite = { version = "0.34", features = ["bundled"] }
+
 
 [dev-dependencies]
 tempfile = "3"
