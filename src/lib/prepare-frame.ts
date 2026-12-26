@@ -57,6 +57,11 @@ function image(url: string, signal: AbortSignal): Promise<HTMLImageElement> {
     img.src = resolveChurchAsset(url)
   })
 }
+// A pending seek can temporarily drop a live decoder to HAVE_METADATA.
+function canReuseVideo(video: HTMLVideoElement) {
+  return video.readyState >= 2 || (video.readyState === 1 && video.seeking)
+}
+
 function loadVideo(
   url: string,
   signal: AbortSignal,
@@ -236,7 +241,7 @@ export async function prepareFrame(
       (async () => {
         if (!url) return
         video = liveVideo(url)
-        if (!video || video.readyState < 2) {
+        if (!video || !canReuseVideo(video)) {
           video = await timed("video", loadVideo(url, signal, optionalVideo))
           owned = !!video
           if (video && signal.aborted) {
@@ -252,7 +257,7 @@ export async function prepareFrame(
     ])
     if (signal.aborted) throw signal.reason
     // The live loop may have been replaced while fonts or images were loading.
-    if (url && video && !owned && (video as HTMLVideoElement).readyState < 2) {
+    if (url && video && !owned && !canReuseVideo(video)) {
       video = await timed("video", loadVideo(url, signal, optionalVideo))
       frame.video = video
       frame.ownedVideo = !!video

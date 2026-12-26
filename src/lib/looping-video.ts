@@ -14,6 +14,7 @@ export function startLoopingVideo(
   let stopped = false
   let decodedFrame = 0
   let animationFrame = 0
+  let seekStart: number | undefined
   let lastTime = -1
   let lastDecodedAt = performance.now()
   let lastFallbackAt = -Infinity
@@ -27,8 +28,18 @@ export function startLoopingVideo(
   }
   const fallbackTick = (now: number) => {
     if (stopped) return
-    // WebKit can expose rVFC without delivering it for a canvas-only video.
-    if (
+    if (seekStart !== undefined) {
+      // WebKit can deny autoplay even for silent canvas video. Decode one frame at a time.
+      const frame = Math.floor((now - seekStart) * 30 / 1000)
+      if (video.seeking) {
+        if (now - lastFallbackAt > 1000) return onError()
+      } else if (frame > lastTime) {
+        lastTime = frame
+        lastFallbackAt = now
+        video.currentTime = (frame / 30) % video.duration
+      }
+    } else if (
+      // WebKit can expose rVFC without delivering it for a canvas-only video.
       (!decodedFrames || now - lastDecodedAt > 100) &&
       now - lastFallbackAt >= 1000 / 30 &&
       video.currentTime !== lastTime
@@ -43,6 +54,8 @@ export function startLoopingVideo(
     if (stopped) return
     stopped = true
     video.removeEventListener("error", onError)
+    video.removeEventListener("loadeddata", startSeeking)
+    video.removeEventListener("seeked", paint)
     if (decodedFrames) video.cancelVideoFrameCallback(decodedFrame)
     cancelAnimationFrame(animationFrame)
     video.pause()
@@ -54,11 +67,25 @@ export function startLoopingVideo(
     stop()
     failed?.()
   }
+  const startSeeking = () => {
+    if (!Number.isFinite(video.duration) || video.duration <= 0 || !video.seekable.length) {
+      return onError()
+    }
+    if (decodedFrames) video.cancelVideoFrameCallback(decodedFrame)
+    video.addEventListener("seeked", paint)
+    seekStart = performance.now()
+    lastTime = 0
+  }
   video.addEventListener("error", onError)
   if (!prepared) video.src = url
   if (decodedFrames) decodedFrame = video.requestVideoFrameCallback(decodedTick)
   animationFrame = requestAnimationFrame(fallbackTick)
-  void video.play().catch(onError)
+  void video.play().catch(error => {
+    if (stopped) return
+    if (error?.name !== "NotAllowedError") return onError()
+    if (video.readyState >= 2) startSeeking()
+    else video.addEventListener("loadeddata", startSeeking, { once: true })
+  })
   return { video, stop }
 }
 

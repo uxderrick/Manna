@@ -159,3 +159,59 @@ it("adopts the decoded Preview video without resetting its source or loading it 
   expect(video.play).toHaveBeenCalledOnce()
   loop.stop()
 })
+
+it.each([true, false])("advances muted frames after autoplay denial (prepared=%s)", async (prepared) => {
+  const media = Object.assign(video, {
+    duration: 2, currentTime: 0, seeking: false, seekable: { length: 1 },
+    readyState: prepared ? 4 : 0,
+  })
+  video.play.mockRejectedValueOnce(new DOMException("blocked", "NotAllowedError"))
+  const paint = vi.fn(), failed = vi.fn()
+  const loop = startLoopingVideo("silent.mp4", paint, failed,
+    prepared ? media as unknown as HTMLVideoElement : undefined)
+  await Promise.resolve()
+  expect(failed).not.toHaveBeenCalled()
+  if (!prepared) {
+    media.readyState = 4
+    media.dispatchEvent(new Event("loadeddata"))
+  }
+  const start = performance.now()
+  fallbackTick?.(start + 500)
+  expect(media.currentTime).toBeCloseTo(0.5, 1)
+  media.seeking = true
+  fallbackTick?.(start + 800)
+  expect(media.currentTime).toBeCloseTo(0.5, 1)
+  media.seeking = false
+  media.dispatchEvent(new Event("seeked"))
+  expect(paint).toHaveBeenCalledOnce()
+  fallbackTick?.(start + 2250)
+  expect(media.currentTime).toBeCloseTo(0.25, 1)
+  loop.stop()
+  media.dispatchEvent(new Event("seeked"))
+  fallbackTick?.(start + 3000)
+  expect(paint).toHaveBeenCalledOnce()
+  expect(media.currentTime).toBeCloseTo(0.25, 1)
+})
+
+it.each(["NotSupportedError", "NotAllowedError"])("keeps the still fallback for unseekable media (%s)", async name => {
+  Object.assign(video, { duration: 2, seekable: { length: 0 } })
+  video.play.mockRejectedValueOnce(new DOMException("blocked", name))
+  const failed = vi.fn()
+  startLoopingVideo("bad.mp4", vi.fn(), failed)
+  await Promise.resolve()
+  expect(failed).toHaveBeenCalledOnce()
+})
+
+it("releases a blocked video if a frame seek stalls", async () => {
+  const media = Object.assign(video, { duration: 2, seekable: { length: 1 }, seeking: false })
+  video.play.mockRejectedValueOnce(new DOMException("blocked", "NotAllowedError"))
+  const failed = vi.fn()
+  startLoopingVideo("stuck.mp4", vi.fn(), failed)
+  await Promise.resolve()
+  const start = performance.now()
+  fallbackTick?.(start + 100)
+  media.seeking = true
+  fallbackTick?.(start + 1200)
+  expect(failed).toHaveBeenCalledOnce()
+  expect(video.removeAttribute).toHaveBeenCalledWith("src")
+})

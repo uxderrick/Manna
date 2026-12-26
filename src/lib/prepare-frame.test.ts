@@ -260,3 +260,22 @@ it("still rejects a failed full-screen video", async () => {
   videos[0].dispatchEvent(new Event("error"))
   await expect(ready).rejects.toThrow("video could not load")
 })
+
+it("keeps the live decoder when a verse arrives during a seek", async () => {
+  const slide = data()
+  slide.theme.background = {
+    ...slide.theme.background,
+    type: "video",
+    video: { url: "/loop.mp4", dimming: 0.25 },
+  }
+  const live = document.createElement("video")
+  Object.defineProperties(live, {
+    readyState: { value: 1 },
+    seeking: { value: true },
+  })
+  const frame = await prepareFrame(slide, new AbortController().signal, () => live)
+  expect(frame.video).toBe(live)
+  expect(frame.ownedVideo).toBe(false)
+  frame.dispose()
+  expect(live.pause).not.toHaveBeenCalled()
+})
