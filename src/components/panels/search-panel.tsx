@@ -1,3 +1,4 @@
+import { scriptureReference, chapterSelection, verseLabel } from "@/lib/passage"
 import { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import { invoke } from "@tauri-apps/api/core"
 // Using native overflow-y-auto instead of Radix ScrollArea for reliable scrolling in flex layouts
@@ -133,6 +134,7 @@ export function SearchPanel() {
   const [chapterInput, setChapterInput] = useState("")
   const [contextQuery, setContextQuery] = useState("")
   const chapterInputRef = useRef<HTMLInputElement>(null)
+  const pendingTypedVerse = useRef<number | null>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const liveVerse = useBroadcastStore((s) => s.liveVerse)
   const isBroadcastLive = useBroadcastStore((s) => s.isLive)
@@ -157,7 +159,14 @@ export function SearchPanel() {
   // Load chapter when book + chapter are set
   useEffect(() => {
     if (selectedBookNumber && chapter >= 1) {
-      bibleActions.loadChapter(selectedBookNumber, chapter).catch(console.error)
+      bibleActions.loadChapter(selectedBookNumber, chapter).then(rows => {
+        if (useBibleStore.getState().currentChapter !== rows) return
+        const requested = pendingTypedVerse.current
+        pendingTypedVerse.current = null
+        if (!requested || chapterInputRef.current?.value !== `${chapter}:${requested}`) return
+        const target = chapterSelection(rows, requested)
+        if (target) bibleActions.selectVerse(target)
+      }).catch(console.error)
     }
   }, [selectedBookNumber, chapter, activeTranslationId])
 
@@ -165,7 +174,7 @@ export function SearchPanel() {
     if (currentChapter.length === 0) return null
     // Prefer the store's selectedVerse (updated by broadcast monitor Prev/Next)
     if (selectedVerse) {
-      const storeMatch = currentChapter.find((v) => v.verse === selectedVerse.verse && v.book_number === selectedVerse.book_number && v.chapter === selectedVerse.chapter)
+      const storeMatch = currentChapter.find((v) => v.verse === (selectedVerse.passage?.verse_start ?? selectedVerse.verse) && v.book_number === selectedVerse.book_number && v.chapter === selectedVerse.chapter)
       if (storeMatch) return storeMatch.id
     }
     // Fall back to local click state
@@ -178,7 +187,7 @@ export function SearchPanel() {
     if (!selectedVerseId || !selectedVerse || currentChapter.length === 0) return
     const stillExists = currentChapter.some((v) => v.id === selectedVerseId)
     if (!stillExists) {
-      const match = currentChapter.find((v) => v.verse === selectedVerse.verse)
+      const match = chapterSelection(currentChapter, selectedVerse.verse)
       if (match && match.id !== selectedVerse.id) {
         bibleActions.selectVerse(match)
       }
@@ -231,7 +240,11 @@ export function SearchPanel() {
       // Load chapter explicitly, then select + scroll to the verse.
       bibleActions.loadChapter(bookNumber, navChapter).then((verses) => {
         if (!isCurrent()) return
-        const target = verses.find((v) => v.verse === navVerse)
+        const selected = useBibleStore.getState().selectedVerse
+        const target = selected?.passage && selected.verse === navVerse &&
+          selected.chapter === navChapter && selected.book_number === bookNumber &&
+          selected.translation_id === verses[0]?.translation_id && selected.passage.start_part
+          ? selected : chapterSelection(verses, navVerse)
         if (target) {
           setSelectedVerseId(target.id)
           bibleActions.selectVerse(target)
@@ -280,6 +293,7 @@ export function SearchPanel() {
   // Parse chapter:verse from the input field
   const handleChapterInput = useCallback(
     (value: string) => {
+      pendingTypedVerse.current = null
       setChapterInput(value)
       const match = value.match(/^(\d+)(?::(\d+))?$/)
       if (match) {
@@ -291,23 +305,21 @@ export function SearchPanel() {
           // If verse specified, auto-select it after chapter loads
           if (match[2]) {
             const verseNum = parseInt(match[2])
-            // Wait for chapter to load then select the verse
-            setTimeout(() => {
-              const verses = currentChapter
-              const target = verses.find((v) => v.verse === verseNum)
-              if (target) {
-                setSelectedVerseId(target.id)
-                bibleActions.selectVerse(target)
-                document
-                  .getElementById(`verse-${target.id}`)
-                  ?.scrollIntoView({ behavior: "smooth", block: "center" })
-              }
-            }, 200)
+            const loaded = currentChapter[0]
+            if (loaded?.book_number !== selectedBookNumber || loaded?.chapter !== ch || loaded?.translation_id !== activeTranslationId) {
+              pendingTypedVerse.current = verseNum
+              return
+            }
+            const target = chapterSelection(currentChapter, verseNum)
+            if (target) {
+              setSelectedVerseId(target.id)
+              bibleActions.selectVerse(target)
+            }
           }
         }
       }
     },
-    [currentChapter]
+    [selectedBookNumber, currentChapter, activeTranslationId]
   )
 
   // Arrow key navigation
@@ -380,7 +392,8 @@ export function SearchPanel() {
       if (requestId !== contextSearchRequestIdRef.current) return
       if (ftsResults.length > 0) {
         const mapped = ftsResults.slice(0, 15).map((v, idx) => ({
-          verse_ref: `${v.book_name} ${v.chapter}:${v.verse}`,
+          verse_ref: scriptureReference(v),
+          passage: v.passage,
           verse_text: v.text,
           book_name: v.book_name,
           book_number: v.book_number,
@@ -668,8 +681,10 @@ export function SearchPanel() {
           <div className="min-h-0 flex-1 overflow-y-auto">
             <div className="flex flex-col gap-1 p-2">
               {currentChapter.map((verse) => {
+                const target = selectedVerse?.passage && verse.id === effectiveSelectedVerseId &&
+                  verse.translation_id === selectedVerse.translation_id ? selectedVerse : verse
                 const isVerseLive = isBroadcastLive &&
-                  liveVerse?.reference?.includes(`${verse.book_name} ${verse.chapter}:${verse.verse}`)
+                  liveVerse?.reference?.includes(scriptureReference(verse))
                 return (
                 <div
                   key={verse.id}
@@ -683,8 +698,8 @@ export function SearchPanel() {
                   )}
                 >
                   <div className="flex items-start gap-2">
-                    <span className="w-5 shrink-0 pt-0.5 text-right font-serif text-xs font-semibold text-primary">
-                      {verse.verse}
+                    <span className="min-w-5 shrink-0 pt-0.5 text-right font-serif text-xs font-semibold text-primary">
+                      {verseLabel(verse)}
                     </span>
                     <p className="flex-1 font-serif text-sm leading-relaxed text-foreground/80">
                       {verse.text}
@@ -708,7 +723,7 @@ export function SearchPanel() {
                           className="gap-1 rounded-full px-2.5 text-[10px]"
                           onClick={(e) => {
                             e.stopPropagation()
-                            presentQueuedVerseLive(verse)
+                            presentQueuedVerseLive(target)
                           }}
                         >
                           <PlayIcon className="size-2.5" />
@@ -722,7 +737,7 @@ export function SearchPanel() {
                         onClick={(e) => {
                           e.stopPropagation()
                           const wasEmpty = useQueueStore.getState().items.length === 0
-                          const { item, index } = addOrFindQueuedVerse(verse)
+                          const { item, index } = addOrFindQueuedVerse(target)
                           useQueueStore.getState().setActive(index)
                           if (wasEmpty) {
                             useBroadcastStore.getState().setPreviewVerse(
@@ -785,6 +800,7 @@ export function SearchPanel() {
                 book_abbreviation: "",
                 chapter: result.chapter,
                 verse: result.verse,
+                passage: result.passage,
                 text: result.verse_text,
               }
               const isSelected = selectedVerse &&
@@ -792,7 +808,7 @@ export function SearchPanel() {
                 selectedVerse.chapter === result.chapter &&
                 selectedVerse.verse === result.verse
               const isVerseLive = isBroadcastLive &&
-                liveVerse?.reference?.includes(`${result.book_name} ${result.chapter}:${result.verse}`)
+                liveVerse?.reference?.includes(scriptureReference(resultVerse))
               return (
                 <div
                   key={`${result.book_number}-${result.chapter}-${result.verse}-${idx}`}
@@ -813,7 +829,7 @@ export function SearchPanel() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-semibold text-primary">
-                          {result.book_name} {result.chapter}:{result.verse}
+                          {scriptureReference(resultVerse)}
                         </span>
                         <span className="text-[0.625rem] text-muted-foreground">
                           {Math.round(result.similarity * 100)}%

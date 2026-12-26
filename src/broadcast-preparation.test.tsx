@@ -174,3 +174,32 @@ it("does not let a late prepared frame override Hide", async () => {
   await act(async () => pending.get("A")!.resolve(a))
   expect(a.draw).not.toHaveBeenCalled()
 })
+
+it("retries a failed background on the next verse with the same video URL", async () => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue()
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {})
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {})
+  const videoUrl = "/loop.mp4"
+  for (const reference of ["A", "B"]) {
+    const slide = structuredClone(payload(reference))
+    slide.theme.background = {
+      ...slide.theme.background,
+      type: "video",
+      video: { url: videoUrl, dimming: 0.25 },
+    }
+    const video = document.createElement("video")
+    const prepared = { ...frame(), video, videoUrl, ownedVideo: true }
+    await event("broadcast:verse-update:main", slide)
+    await act(async () => pending.get(reference)!.resolve(prepared))
+    expect(prepared.draw).toHaveBeenCalledWith(expect.anything(), video)
+    const borrowed = { ...frame(), video, videoUrl }
+    const next = { ...slide, verse: payload("Next").verse }
+    await event("broadcast:prewarm:main", { data: next })
+    await act(async () => pending.get("Next")!.resolve(borrowed))
+    video.dispatchEvent(new Event("error"))
+    expect(borrowed.dispose).toHaveBeenCalledOnce()
+    expect(emit).toHaveBeenCalledWith("broadcast:preparation-invalidated", { outputId: "main" })
+    expect(prepared.draw).toHaveBeenLastCalledWith(expect.anything(), null)
+  }
+  expect(play).toHaveBeenCalledTimes(2)
+})

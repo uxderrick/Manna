@@ -1,3 +1,4 @@
+import { scriptureReference } from "@/lib/passage"
 import { useEffect, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { PanelHeader } from "@/components/ui/panel-header"
@@ -40,9 +41,20 @@ function DetectionCard({ detection }: { detection: DetectionResult }) {
   const translation = detection.translation_id
     ? translations.find((item) => item.id === detection.translation_id)?.abbreviation ?? "Unknown"
     : "Original text"
+  const reference = detection.passage ? scriptureReference(detection) : detection.verse_ref
   const isThisLive = canPresent &&
-    (liveVerse?.reference?.startsWith(`${detection.verse_ref} (`) ?? false) &&
+    (liveVerse?.reference?.startsWith(`${reference} (`) ?? false) &&
     (liveVerse?.reference?.endsWith(`(${translation})`) ?? false)
+
+  const isDirect = detection.source === "direct"
+  const isPreviewed = useBroadcastStore((s) =>
+    canPresent && isDirect && s.previewVerse?.reference === `${scriptureReference(detection)} (${translation})`
+  )
+  const cardStyle = isThisLive || isPreviewed
+    ? "border-red-500/50 bg-red-500/5 hover:bg-red-500/10"
+    : isDirect
+      ? "border-green-500/40 bg-green-500/5 hover:bg-green-500/10"
+      : "border-border bg-surface-elevated hover:border-primary/40 hover:bg-card/80"
 
   const verseFromDetection = () => ({
     id: 0,
@@ -51,6 +63,7 @@ function DetectionCard({ detection }: { detection: DetectionResult }) {
     book_name: detection.book_name,
     book_abbreviation: "",
     chapter: detection.chapter,
+    passage: detection.passage,
     verse: detection.verse,
     text: verseText,
   })
@@ -80,13 +93,13 @@ function DetectionCard({ detection }: { detection: DetectionResult }) {
         }
       }}
       title="Click to preview · Double-click to go live"
-      className={`cursor-pointer select-none rounded-xl border p-3 transition-colors hover:border-primary/40 hover:bg-card/80 active:scale-[0.99] ${isThisLive ? "border-red-500/50 bg-red-500/5" : "border-border bg-surface-elevated"}`}
+      className={`cursor-pointer select-none rounded-xl border p-3 transition-colors active:scale-[0.99] ${cardStyle}`}
     >
       <div className="flex items-center gap-2">
         <ConfidenceDot confidence={detection.confidence} />
         <SourceBadge source={detection.source} />
         <span className="text-sm font-semibold text-foreground">
-          {detection.verse_ref}
+          {reference}
         </span>
         <span className="text-[0.625rem] text-muted-foreground">{translation}</span>
         <span className="text-[0.625rem] tabular-nums text-muted-foreground">
@@ -147,7 +160,7 @@ function DetectionCard({ detection }: { detection: DetectionResult }) {
               kind: "verse",
               id: crypto.randomUUID(),
               verse,
-              reference: detection.verse_ref,
+              reference,
               confidence: detection.confidence,
               source: detection.source === "direct" ? "ai-direct" : "ai-semantic",
               added_at: Date.now(),

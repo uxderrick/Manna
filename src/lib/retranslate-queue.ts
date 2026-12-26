@@ -1,3 +1,4 @@
+import { scriptureReference } from "@/lib/passage"
 import type { QueueItem, Verse } from "@/types"
 import { splitVerseIntoChunks, wordCount } from "./verse-splitter"
 
@@ -91,7 +92,7 @@ function replacementItems(
     input.autoSplitLongVerses &&
     wordCount(verse.text) > input.splitWordThreshold
   const chunks = shouldSplit ? splitVerseIntoChunks(verse.text) : [verse.text]
-  const reference = `${verse.book_name} ${verse.chapter}:${verse.verse}`
+  const reference = scriptureReference(verse)
 
   if (chunks.length === 1) {
     return [

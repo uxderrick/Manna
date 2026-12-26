@@ -52,6 +52,7 @@ export async function retranslateDetections(
         }
         replacements.set(detection, {
           ...detection,
+          passage: verse.passage,
           verse_text: verse.text,
           translation_id: verse.translation_id,
         })

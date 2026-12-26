@@ -59,8 +59,9 @@ function image(url: string, signal: AbortSignal): Promise<HTMLImageElement> {
 }
 function loadVideo(
   url: string,
-  signal: AbortSignal
-): Promise<HTMLVideoElement> {
+  signal: AbortSignal,
+  optional: boolean
+): Promise<HTMLVideoElement | null> {
   return new Promise((resolve, reject) => {
     const video = document.createElement("video")
     video.muted = true
@@ -69,6 +70,7 @@ function loadVideo(
     video.preload = "auto"
     video.crossOrigin = "anonymous"
     const cleanup = () => {
+      clearTimeout(timer)
       video.onloadeddata = null
       video.onerror = null
       signal.removeEventListener("abort", abort)
@@ -83,19 +85,20 @@ function loadVideo(
       stop()
       reject(signal.reason)
     }
-    video.onloadeddata = () => {
-      cleanup()
-      if (video.videoWidth && video.videoHeight) resolve(video)
-      else {
-        stop()
-        reject(new Error("The file has no playable video."))
-      }
-    }
-    video.onerror = () => {
+    const fail = (message: string) => {
       cleanup()
       stop()
-      reject(new Error("The video could not load. Try an H.264 MP4 file."))
+      if (optional) resolve(null)
+      else reject(new Error(message))
     }
+    // A decorative loop must not hold the verse until the slide timeout.
+    const timer = optional ? setTimeout(() => fail("Video stalled"), 500) : undefined
+    video.onloadeddata = () => {
+      if (!video.videoWidth || !video.videoHeight) return fail("The file has no playable video.")
+      cleanup()
+      resolve(video)
+    }
+    video.onerror = () => fail("The video could not load. Try an H.264 MP4 file.")
     if (signal.aborted) {
       abort()
       return
@@ -161,6 +164,7 @@ export async function prepareFrame(
     if (data.theme.logo?.url) urls.add(data.theme.logo.url)
   }
   const url = videoFor(data)
+  const optionalVideo = !!data.verse && !data.fullscreenImage && !data.blankLogo
   let video: HTMLVideoElement | null = null,
     owned = false
   const frame: PreparedFrame = {
@@ -233,9 +237,9 @@ export async function prepareFrame(
         if (!url) return
         video = liveVideo(url)
         if (!video || video.readyState < 2) {
-          video = await timed("video", loadVideo(url, signal))
-          owned = true
-          if (signal.aborted) {
+          video = await timed("video", loadVideo(url, signal, optionalVideo))
+          owned = !!video
+          if (video && signal.aborted) {
             video.pause()
             video.removeAttribute("src")
             video.load()
@@ -249,9 +253,9 @@ export async function prepareFrame(
     if (signal.aborted) throw signal.reason
     // The live loop may have been replaced while fonts or images were loading.
     if (url && video && !owned && (video as HTMLVideoElement).readyState < 2) {
-      video = await timed("video", loadVideo(url, signal))
+      video = await timed("video", loadVideo(url, signal, optionalVideo))
       frame.video = video
-      frame.ownedVideo = true
+      frame.ownedVideo = !!video
     }
     const renderStarted = performance.now()
     renderSlideFrame(ctx, data, width, height, images, video)

@@ -1,3 +1,4 @@
+import { scriptureReference } from "@/lib/passage"
 import { resolveChurchAsset } from "@/lib/church-assets"
 import { capitalizeSongLyrics } from "@/lib/song-capitalization"
 import { useState, useEffect, useRef } from "react"
@@ -505,7 +506,7 @@ export function QueuePanel() {
       kind: "verse",
       id: crypto.randomUUID(),
       verse,
-      reference: `${verse.book_name} ${verse.chapter}:${verse.verse}`,
+      reference: scriptureReference(verse),
       confidence: 1,
       source: "manual",
       added_at: queueTimestamp(),
@@ -581,7 +582,7 @@ export function QueuePanel() {
                 className="flex w-full items-start gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-muted/50"
               >
                 <span className="shrink-0 text-[10px] font-semibold text-primary">
-                  {verse.book_name} {verse.chapter}:{verse.verse}
+                  {scriptureReference(verse)}
                 </span>
                 <span className="line-clamp-1 font-serif text-[10px] text-muted-foreground">
                   {verse.text}

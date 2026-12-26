@@ -1,3 +1,4 @@
+import { scriptureReference } from "@/lib/passage"
 import { useState, useEffect, useRef } from "react"
 import {
   Command,
@@ -63,11 +64,12 @@ export function AddVerseDialog({ open, onOpenChange }: AddVerseDialogProps) {
   const translationAbbr = translation?.abbreviation ?? "KJV"
 
   const handlePick = async (verse: Verse) => {
-    const ref = `${verse.book_name} ${verse.chapter}:${verse.verse}`
+    const ref = scriptureReference(verse)
     await addItem("verse", {
       type: "verse",
       verseRef: ref,
       translationId: verse.translation_id,
+      passage: verse.passage,
       verseText: verse.text,
       bookNumber: verse.book_number,
       chapter: verse.chapter,
@@ -105,12 +107,12 @@ export function AddVerseDialog({ open, onOpenChange }: AddVerseDialogProps) {
               {results.map((v) => (
                 <CommandItem
                   key={v.id}
-                  value={`${v.book_name} ${v.chapter}:${v.verse} ${v.text}`}
+                  value={`${scriptureReference(v)} ${v.text}`}
                   onSelect={() => void handlePick(v)}
                   className="flex flex-col items-start gap-0.5"
                 >
                   <span className="text-xs font-semibold">
-                    {v.book_name} {v.chapter}:{v.verse}
+                    {scriptureReference(v)}
                   </span>
                   <span className="line-clamp-2 text-[11px] text-muted-foreground">
                     {v.text}

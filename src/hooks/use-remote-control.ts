@@ -187,7 +187,7 @@ export async function presentQueueItem(index: number) {
 
     // Fetch the full verse from the backend to ensure we have complete data
     // (AI-detected queue items may have partial verse objects)
-    const fullVerse = item.chunk ? null : await invoke<Verse | null>("get_verse", {
+    const fullVerse = item.chunk || verse.passage ? null : await invoke<Verse | null>("get_verse", {
       translationId: verse.translation_id,
       bookNumber: verse.book_number,
       chapter: verse.chapter,

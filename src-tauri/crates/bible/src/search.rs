@@ -13,6 +13,16 @@ impl BibleDb {
         translation_id: i64,
         limit: usize,
     ) -> Result<Vec<Verse>, BibleError> {
+        if let Some(local) = self.local(translation_id) {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare("SELECT book, chapter, position FROM cev_search WHERE cev_search MATCH ?1 LIMIT ?2")?;
+            let rows = stmt.query_map(rusqlite::params![query, limit], |row| {
+                let key = (row.get(0)?, row.get(1)?);
+                let index: usize = row.get(2)?;
+                Ok(local.chapters[&key][index].clone())
+            })?;
+            return Ok(rows.collect::<Result<Vec<_>, _>>()?);
+        }
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT v.id, v.translation_id, v.book_number, v.book_name, v.book_abbreviation, v.chapter, v.verse, v.text \
@@ -30,6 +40,7 @@ impl BibleDb {
             rusqlite::params![query, translation_id, limit_i64],
             |row: &rusqlite::Row| {
                 Ok(Verse {
+                    passage: None,
                     id: row.get(0)?,
                     translation_id: row.get(1)?,
                     book_number: row.get(2)?,

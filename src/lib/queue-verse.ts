@@ -1,3 +1,4 @@
+import { scriptureReference } from "@/lib/passage"
 import type { DetectionTiming } from "./detection-timing"
 import { queueVerseToRenderData } from "@/hooks/use-broadcast"
 import { bibleActions } from "@/hooks/use-bible"
@@ -12,7 +13,7 @@ function queueVerseInput(
     kind: "verse",
     id: crypto.randomUUID(),
     verse,
-    reference: `${verse.book_name} ${verse.chapter}:${verse.verse}`,
+    reference: scriptureReference(verse),
     confidence,
     source: "manual",
     added_at: Date.now(),
@@ -23,7 +24,9 @@ function sameVerse(a: Verse, b: Verse): boolean {
   return (
     a.book_number === b.book_number &&
     a.chapter === b.chapter &&
-    a.verse === b.verse
+    (a.passage || b.passage
+      ? a.translation_id === b.translation_id && scriptureReference(a) === scriptureReference(b)
+      : a.verse === b.verse)
   )
 }
 
@@ -45,7 +48,18 @@ export function addOrFindQueuedVerse(
   const queue = useQueueStore.getState()
   const existingIndex = findFirstQueuedVerseIndex(verse)
   if (existingIndex >= 0) {
-    return { item: queue.items[existingIndex], index: existingIndex }
+    const existing = queue.items[existingIndex]
+    if (verse.passage && existing.kind === "verse" && existing.verse.verse !== verse.verse) {
+      // A second request inside this passage becomes the anchor for translation switches.
+      const items = queue.items.map(item =>
+        item.kind === "verse" && (item === existing || (existing.chunk && item.chunk?.groupId === existing.chunk.groupId))
+          ? { ...item, verse }
+          : item
+      )
+      useQueueStore.setState({ items })
+      return { item: items[existingIndex], index: existingIndex }
+    }
+    return { item: existing, index: existingIndex }
   }
 
   const index = queue.items.length

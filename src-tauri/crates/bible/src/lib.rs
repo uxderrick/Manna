@@ -10,6 +10,7 @@
 //! - [`Verse`], [`Book`], [`Translation`] — data models
 //! - [`BibleError`] — error type for all database operations
 
+mod local;
 pub mod models;
 pub mod error;
 pub mod db;

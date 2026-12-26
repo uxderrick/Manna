@@ -513,7 +513,14 @@ pub fn run() {
 
             if db_path.exists() {
                 match startup_resources::checked_bible(&db_path) {
-                    Ok(bible_db) => {
+                    Ok(mut bible_db) => {
+                        if !checking_package || std::env::args().any(|arg| arg == "--verify-cev") {
+                            if let Ok(data) = app.path().app_data_dir() {
+                                if let Err(error) = startup_resources::load_local_cev(&mut bible_db, &data) {
+                                    log::warn!("Local CEV unavailable: {error}");
+                                }
+                            }
+                        }
                         // Build quotation matching index from all English verses
                         log::info!("Building quotation matching index...");
                         let quotation_matcher = match bible_db.load_all_verses_for_quotation(Some("en")) {

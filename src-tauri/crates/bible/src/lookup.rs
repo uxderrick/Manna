@@ -17,6 +17,7 @@ impl BibleDb {
         )?;
         let mut rows = stmt.query_map(rusqlite::params![id], |row: &rusqlite::Row| {
             Ok(Verse {
+                passage: None,
                 id: row.get(0)?,
                 translation_id: row.get(1)?,
                 book_number: row.get(2)?,
@@ -40,6 +41,9 @@ impl BibleDb {
         chapter: i32,
         verse: i32,
     ) -> Result<Option<Verse>, BibleError> {
+        if let Some(local) = self.local(translation_id) {
+            return Ok(local.resolve(book_number, chapter, verse));
+        }
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, translation_id, book_number, book_name, book_abbreviation, chapter, verse, text \
@@ -50,6 +54,7 @@ impl BibleDb {
             rusqlite::params![translation_id, book_number, chapter, verse],
             |row: &rusqlite::Row| {
                 Ok(Verse {
+                    passage: None,
                     id: row.get(0)?,
                     translation_id: row.get(1)?,
                     book_number: row.get(2)?,
@@ -73,6 +78,9 @@ impl BibleDb {
         book_number: i32,
         chapter: i32,
     ) -> Result<Vec<Verse>, BibleError> {
+        if let Some(local) = self.local(translation_id) {
+            return Ok(local.chapters.get(&(book_number, chapter)).cloned().unwrap_or_default());
+        }
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, translation_id, book_number, book_name, book_abbreviation, chapter, verse, text \
@@ -84,6 +92,7 @@ impl BibleDb {
             rusqlite::params![translation_id, book_number, chapter],
             |row: &rusqlite::Row| {
                 Ok(Verse {
+                    passage: None,
                     id: row.get(0)?,
                     translation_id: row.get(1)?,
                     book_number: row.get(2)?,
@@ -106,6 +115,9 @@ impl BibleDb {
         verse_start: i32,
         verse_end: i32,
     ) -> Result<Vec<Verse>, BibleError> {
+        if let Some(local) = self.local(translation_id) {
+            return Ok(local.range(book_number, chapter, verse_start, verse_end));
+        }
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, translation_id, book_number, book_name, book_abbreviation, chapter, verse, text \
@@ -118,6 +130,7 @@ impl BibleDb {
             rusqlite::params![translation_id, book_number, chapter, verse_start, verse_end],
             |row: &rusqlite::Row| {
                 Ok(Verse {
+                    passage: None,
                     id: row.get(0)?,
                     translation_id: row.get(1)?,
                     book_number: row.get(2)?,
@@ -198,6 +211,12 @@ impl BibleDb {
         &self,
         translation_id: i64,
     ) -> Result<Vec<SearchVerse>, BibleError> {
+        if let Some(local) = self.local(translation_id) {
+            return Ok(local.chapters.values().flatten().map(|v| SearchVerse {
+                book_number: v.book_number, book_name: v.book_name.clone(), chapter: v.chapter,
+                verse: v.verse, text: v.text.clone(), passage: v.passage.clone(),
+            }).collect());
+        }
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT book_number, book_name, chapter, verse, text \
@@ -207,6 +226,7 @@ impl BibleDb {
         )?;
         let rows = stmt.query_map([translation_id], |row: &rusqlite::Row| {
             Ok(SearchVerse {
+                passage: None,
                 book_number: row.get(0)?,
                 book_name: row.get(1)?,
                 chapter: row.get(2)?,
@@ -233,10 +253,17 @@ impl BibleDb {
                 is_downloaded: row.get(5)?,
             })
         })?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let mut translations = rows.collect::<Result<Vec<_>, _>>()?;
+        if let Some(local) = &self.cev {
+            translations.push(local.translation());
+        }
+        Ok(translations)
     }
 
     pub fn list_books(&self, translation_id: i64) -> Result<Vec<Book>, BibleError> {
+        if let Some(local) = self.local(translation_id) {
+            return Ok(local.books.clone());
+        }
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, translation_id, book_number, name, abbreviation, testament \
@@ -274,7 +301,7 @@ mod location_tests {
              INSERT INTO verses VALUES (1, 1, 1, 1, 1), (2, 2, 1, 1, 1),
                  (9000000000, 3, 43, 3, 16), (4, 4, 1, 1, 1), (5, 99, 1, 1, 1);",
         ).unwrap();
-        BibleDb { conn: Mutex::new(conn) }
+        BibleDb { cev: None, conn: Mutex::new(conn) }
     }
 
     #[test]
@@ -303,7 +330,7 @@ mod location_tests {
 
     #[test]
     fn invalid_database_returns_error() {
-        let db = BibleDb { conn: Mutex::new(rusqlite::Connection::open_in_memory().unwrap()) };
+        let db = BibleDb { cev: None, conn: Mutex::new(rusqlite::Connection::open_in_memory().unwrap()) };
         assert!(db.load_verse_locations("en").is_err());
     }
 }

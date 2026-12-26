@@ -1,3 +1,4 @@
+import { scriptureReference } from "@/lib/passage"
 import { useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { PanelHeader } from "@/components/ui/panel-header"
@@ -49,7 +50,7 @@ export function PlannerPanel() {
   }
 
   const addVerse = (verse: Verse) => {
-    const ref = `${verse.book_name} ${verse.chapter}:${verse.verse}`
+    const ref = scriptureReference(verse)
     // Don't add duplicates
     if (planned.some(p => p.reference === ref)) return
     setPlanned(prev => [...prev, {
@@ -144,7 +145,7 @@ export function PlannerPanel() {
                 className="flex w-full items-start gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/50"
               >
                 <span className="shrink-0 text-[11px] font-semibold text-primary">
-                  {verse.book_name} {verse.chapter}:{verse.verse}
+                  {scriptureReference(verse)}
                 </span>
                 <span className="line-clamp-1 font-serif text-[11px] text-muted-foreground">
                   {verse.text}

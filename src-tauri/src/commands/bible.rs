@@ -1,7 +1,6 @@
 #![expect(clippy::needless_pass_by_value, reason = "Tauri command extractors require pass-by-value")]
 
 use std::sync::Mutex;
-use serde::Serialize;
 use tauri::State;
 
 use crate::state::AppState;
@@ -125,20 +124,11 @@ pub fn set_active_translation(
     Ok(translation_id)
 }
 
-#[derive(Serialize)]
-pub struct VerseSearchRow {
-    pub book_number: i32,
-    pub book_name: String,
-    pub chapter: i32,
-    pub verse: i32,
-    pub text: String,
-}
-
 #[tauri::command]
 pub fn get_translation_verses_for_search(
     state: State<'_, Mutex<AppState>>,
     translation_id: i64,
-) -> Result<Vec<VerseSearchRow>, String> {
+) -> Result<Vec<rhema_bible::SearchVerse>, String> {
     let app_state = state.lock().map_err(|e| e.to_string())?;
     let db = app_state
         .bible_db
@@ -146,16 +136,5 @@ pub fn get_translation_verses_for_search(
         .ok_or_else(|| "Bible database not loaded".to_string())?;
 
     db.load_translation_verses_for_search(translation_id)
-        .map(|rows| {
-            rows.into_iter()
-                .map(|v| VerseSearchRow {
-                    book_number: v.book_number,
-                    book_name: v.book_name,
-                    chapter: v.chapter,
-                    verse: v.verse,
-                    text: v.text,
-                })
-                .collect()
-        })
         .map_err(|e| e.to_string())
 }

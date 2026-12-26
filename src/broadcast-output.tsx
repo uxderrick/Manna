@@ -445,20 +445,29 @@ export function BroadcastCanvas() {
     const data = latestData.current
     const canPlay = data && !data.hidden && !data.notes && announcementRef.current?.mode !== "slide"
     const url = canPlay ? videoFor(data) : null
-    if (url === videoUrlRef.current) return
     const oldVideo = videoLoopRef.current?.video
-    if (oldVideo && cacheRef.current?.invalidateVideo(oldVideo)) {
-      void emit("broadcast:preparation-invalidated", { outputId: OUTPUT_ID }).catch(() => {})
+    const replaceStalled = prepared?.video && prepared.video !== oldVideo && (oldVideo?.readyState ?? 0) < 2
+    if (url === videoUrlRef.current && !replaceStalled) return
+    const clearLoop = () => {
+      const loop = videoLoopRef.current
+      if (loop && cacheRef.current?.invalidateVideo(loop.video)) {
+        void emit("broadcast:preparation-invalidated", { outputId: OUTPUT_ID }).catch(() => {})
+      }
+      loop?.stop()
+      videoLoopRef.current = null
+      videoUrlRef.current = null
     }
-    videoLoopRef.current?.stop()
-    videoLoopRef.current = null
+    clearLoop()
     videoUrlRef.current = url
     const video = prepared?.videoUrl === url ? prepared.video ?? undefined : undefined
     if (video && prepared) prepared.ownedVideo = false
     if (url) videoLoopRef.current = startLoopingVideo(resolveChurchAsset(url), () => {
       draw()
       if (ndiConfigRef.current.active && Date.now() - lastPushRef.current >= 1000 / ndiConfigRef.current.fps) void pushNdiFrame()
-    }, draw, video)
+    }, () => {
+      clearLoop()
+      draw()
+    }, video)
   }, [draw, pushNdiFrame])
 
   useEffect(() => {

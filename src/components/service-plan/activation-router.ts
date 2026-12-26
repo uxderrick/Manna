@@ -1,3 +1,4 @@
+import { verseLabel } from "@/lib/passage"
 import { markPlanItemPresented } from "./(lib)/presentation"
 import { prayerImageSlide } from "./(lib)/prayer-slide"
 // src/components/service-plan/activation-router.ts
@@ -82,8 +83,9 @@ function routePlanItem(item: PlanItem): void {
       )
       const abbreviation = translation?.abbreviation ?? "KJV"
       broadcast.setLiveVerse({
-        reference: `${parsed.bookName} ${parsed.chapter}:${parsed.verse} (${abbreviation})`,
-        segments: [{ text: parsed.verseText, verseNumber: parsed.verse }],
+        ...(parsed.passage && { requestedVerse: parsed.verse, passage: parsed.passage }),
+        reference: `${parsed.bookName} ${parsed.chapter}:${verseLabel(parsed)} (${abbreviation})`,
+        segments: [{ text: parsed.verseText, verseNumber: verseLabel(parsed) }],
       })
       return
     }

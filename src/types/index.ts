@@ -51,6 +51,7 @@ export interface TemplateMeta {
 }
 
 export interface PlanItemVerse {
+  passage?: import("./bible").Passage
   type: "verse"
   verseRef: string
   translationId: number

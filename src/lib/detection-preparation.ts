@@ -32,6 +32,7 @@ export function startDetectionPreparation(
         book_name: detection.book_name,
         book_abbreviation: "",
         chapter: detection.chapter,
+        passage: detection.passage,
         verse: detection.verse,
         text: detection.verse_text,
       },

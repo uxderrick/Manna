@@ -11,6 +11,7 @@ import {
   useSettingsStore,
 } from "@/stores"
 import { useTauriEvent } from "@/hooks/use-tauri-event"
+import { bibleActions } from "@/hooks/use-bible"
 import { presentQueuedVerseLive } from "@/lib/queue-verse"
 import { switchTranslation } from "@/lib/switch-translation"
 import { handleSttConnection, handleTranscriptFinal, handleTranscriptPartial, type TranscriptPayload } from "@/lib/transcription-events"
@@ -137,7 +138,19 @@ export function TranscriptPanel() {
           text: best.verse_text,
         }
         // Push directly to live screen — skip preview in auto mode
-        presentQueuedVerseLive(verse, best.confidence, best.timing)
+        const translation = useBibleStore.getState().translations.find(t => t.id === verse.translation_id)
+        if (translation?.abbreviation === "CEV") {
+          const started = lastAutoBroadcastAtRef.current
+          void bibleActions.fetchVerse(verse.book_number, verse.chapter, verse.verse, verse.translation_id)
+            .then(resolved => {
+              if (resolved && lastAutoBroadcastAtRef.current === started &&
+                  useSettingsStore.getState().autoMode && useBibleStore.getState().activeTranslationId === verse.translation_id) {
+                presentQueuedVerseLive(resolved, best.confidence, best.timing)
+              }
+            }).catch(console.error)
+        } else {
+          presentQueuedVerseLive(verse, best.confidence, best.timing)
+        }
       }
     }
   })

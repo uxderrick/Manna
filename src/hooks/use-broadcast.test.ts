@@ -210,3 +210,23 @@ describe("retranslateBroadcastVerses", () => {
     expect(onFailure).toHaveBeenCalledOnce()
   })
 })
+
+it("returns to the requested verse when switching away from a combined passage", async () => {
+  const combined = deriveLiveVerse({
+    isLive: true,
+    translation: "CEV",
+    selectedVerse: {
+      ...sampleVerse,
+      passage: { verse_start: 1, verse_end: 4 },
+    },
+  })
+  expect(combined?.reference).toBe("Genesis 1:1–4 (CEV)")
+  expect(combined?.segments[0].verseNumber).toBe("1–4")
+  useBroadcastStore.setState({ liveVerse: combined, previewVerse: null })
+  mockedInvoke.mockResolvedValueOnce(sampleVerse)
+  await retranslateBroadcastVerses(1, "KJV")
+  expect(mockedInvoke).toHaveBeenCalledWith("get_verse", {
+    translationId: 1, bookNumber: 1, chapter: 1, verse: 2,
+  })
+  expect(useBroadcastStore.getState().liveVerse?.reference).toBe("Genesis 1:2 (KJV)")
+})

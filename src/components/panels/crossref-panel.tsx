@@ -1,3 +1,4 @@
+import { scriptureReference, verseLabel } from "@/lib/passage"
 import { useEffect, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { PanelHeader } from "@/components/ui/panel-header"
@@ -14,6 +15,7 @@ interface ResolvedCrossRef {
   bookName: string
   chapter: number
   verse: number
+  passage?: Verse["passage"]
   verseText: string | null
 }
 
@@ -30,7 +32,7 @@ function parseRef(ref: string): { bookNumber: number; chapter: number; verse: nu
 
 function CrossRefCard({ crossRef }: { crossRef: ResolvedCrossRef }) {
   const liveVerse = useBroadcastStore((s) => s.liveVerse)
-  const isLive = liveVerse?.reference?.includes(`${crossRef.bookName} ${crossRef.chapter}:${crossRef.verse}`) ?? false
+  const isLive = liveVerse?.reference?.includes(`${crossRef.bookName} ${crossRef.chapter}:${verseLabel(crossRef)}`) ?? false
 
   const handleGoLive = () => {
     if (!crossRef.verseText) return
@@ -42,6 +44,7 @@ function CrossRefCard({ crossRef }: { crossRef: ResolvedCrossRef }) {
       book_abbreviation: "",
       chapter: crossRef.chapter,
       verse: crossRef.verse,
+      passage: crossRef.passage,
       text: crossRef.verseText,
     }
     bibleActions.selectVerse(verse)
@@ -58,13 +61,14 @@ function CrossRefCard({ crossRef }: { crossRef: ResolvedCrossRef }) {
       book_abbreviation: "",
       chapter: crossRef.chapter,
       verse: crossRef.verse,
+      passage: crossRef.passage,
       text: crossRef.verseText,
     }
     useQueueStore.getState().addItem({
       kind: "verse",
       id: crypto.randomUUID(),
       verse,
-      reference: `${crossRef.bookName} ${crossRef.chapter}:${crossRef.verse}`,
+      reference: `${crossRef.bookName} ${crossRef.chapter}:${verseLabel(crossRef)}`,
       confidence: 1,
       source: "manual",
       added_at: Date.now(),
@@ -75,7 +79,7 @@ function CrossRefCard({ crossRef }: { crossRef: ResolvedCrossRef }) {
     <div className="group cursor-pointer rounded-lg p-2.5 transition-colors hover:bg-muted/50">
       <div className="flex items-center gap-2">
         <span className="text-xs font-semibold text-primary">
-          {crossRef.bookName} {crossRef.chapter}:{crossRef.verse}
+          {crossRef.bookName} {crossRef.chapter}:{verseLabel(crossRef)}
         </span>
         <Badge variant="outline" className="text-[8px] tabular-nums">
           {crossRef.ref.votes}
@@ -159,7 +163,7 @@ function CrossRefContent({ selectedVerse, activeTranslationId }: {
           const book = books.find(b => b.book_number === parsed.bookNumber)
           if (!book) continue
 
-          let verseText: string | null = null
+          let resolvedVerse: Verse | null = null
           try {
             const v = await invoke<Verse | null>("get_verse", {
               translationId: activeTranslationId,
@@ -167,7 +171,7 @@ function CrossRefContent({ selectedVerse, activeTranslationId }: {
               chapter: parsed.chapter,
               verse: parsed.verse,
             })
-            if (v) verseText = v.text
+            resolvedVerse = v
           } catch {
             // Keep the reference visible when its verse text is unavailable.
           }
@@ -177,7 +181,8 @@ function CrossRefContent({ selectedVerse, activeTranslationId }: {
             bookName: book.name,
             chapter: parsed.chapter,
             verse: parsed.verse,
-            verseText,
+            verseText: resolvedVerse?.text ?? null,
+            passage: resolvedVerse?.passage,
           })
         }
 
@@ -232,7 +237,7 @@ function CrossRefContent({ selectedVerse, activeTranslationId }: {
           <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
             <p className="text-xs font-medium text-muted-foreground">No cross-references found</p>
             <p className="text-[0.625rem] text-muted-foreground/60">
-              {selectedVerse.book_name} {selectedVerse.chapter}:{selectedVerse.verse}
+              {scriptureReference(selectedVerse)}
             </p>
           </div>
         )}

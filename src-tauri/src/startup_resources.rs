@@ -56,6 +56,27 @@ pub fn prepare(app: &tauri::App) -> ResourceHealth {
 }
 
 /// Opening `SQLite` alone does not detect an empty database or missing Bible tables.
+// This optional file lives outside signed resource packs. Only accept the reviewed edition.
+pub fn load_local_cev(db: &mut BibleDb, data: &Path) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let path = data.join("CEV.json");
+    let metadata = match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+        Ok(m) => m,
+    };
+    if !metadata.is_file() || metadata.len() != 7_019_807 {
+        return Err("unexpected CEV file".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if format!("{:x}", Sha256::digest(&bytes)) != "e770b6b2509178c40ecb94bfbf2289c8ccfbc3cc065f4489789728bb7cfee7e9" {
+        return Err("CEV file failed integrity check".into());
+    }
+    db.load_local_cev(&bytes).map_err(|e| e.to_string())?;
+    log::info!("Local CEV loaded");
+    Ok(())
+}
+
 pub fn checked_bible(path: &Path) -> Result<BibleDb, String> {
     let bible = BibleDb::open(path).map_err(|e| e.to_string())?;
     let translations = bible.list_translations().map_err(|e| e.to_string())?;

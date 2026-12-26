@@ -21,7 +21,7 @@ export interface ImageSlide {
 }
 
 export interface VerseSegment {
-  verseNumber?: number
+  verseNumber?: number | string
   text: string
 }
 
@@ -44,6 +44,8 @@ export interface WordHitBox {
 }
 
 export interface VerseRenderData {
+  requestedVerse?: number
+  passage?: import("./bible").Passage
   /** Internal identity of the song slide actually sent live. */
   songId?: string
   queueItemId?: string

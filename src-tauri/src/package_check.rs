@@ -90,6 +90,23 @@ pub async fn verify(app: &tauri::App) -> Result<Value, String> {
         }
         results.push(json!({"translation":abbreviation,"direct":direct,"quotation":quote,"paraphrases":paraphrases}));
     }
+    if std::env::args().any(|arg| arg == "--verify-cev") {
+        let cev = translations.iter().find(|t| t.abbreviation == "CEV")
+            .ok_or("Missing local CEV translation")?;
+        commands::bible::set_active_translation(app.state(), cev.id)?;
+        let grouped = commands::bible::get_verse(app.state(), cev.id, 13, 1, 2)?
+            .ok_or("Missing CEV passage")?;
+        if grouped.passage.as_ref().map(|p| p.verse_end) != Some(4) {
+            return Err("CEV grouped verse failed".into());
+        }
+        let expected = commands::bible::get_verse(app.state(), cev.id, 43, 3, 16)?
+            .ok_or("Missing CEV John 3:16")?;
+        let hits = commands::detection::detect_verses(app.state(), "John 3:16".into()).await?;
+        if !hits.iter().any(|hit| hit.source == "direct" && hit.verse_text == expected.text) {
+            return Err("CEV direct detection failed".into());
+        }
+        results.push(json!({"translation":"CEV","grouped":true,"direct":true}));
+    }
     let app_state = app.state::<Mutex<AppState>>();
     let state = app_state.lock().map_err(|e| e.to_string())?;
     let negatives = state

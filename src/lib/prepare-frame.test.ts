@@ -227,3 +227,36 @@ it("reports the asset wait separately from rendering for a cold slide", async ()
   expect(report).toHaveBeenCalledWith("total", expect.any(Number))
   frame.dispose()
 })
+
+it.each(["error", "stall"])("keeps verse text ready on background video %s", async (failure) => {
+  vi.useFakeTimers()
+  try {
+    const slide = data()
+    slide.theme.background = {
+      ...slide.theme.background,
+      type: "video",
+      video: { url: "/loop.mp4", dimming: 0.25 },
+    }
+    const ready = prepareFrame(slide, new AbortController().signal)
+    if (failure === "error") videos[0].dispatchEvent(new Event("error"))
+    vi.advanceTimersByTime(500)
+    await flush()
+    expect(videos[0].getAttribute("src")).toBeNull()
+    const frame = await ready
+    expect(frame.video).toBeNull()
+    expect(renderSlideFrame).toHaveBeenCalledWith(
+      expect.anything(), slide, expect.any(Number), expect.any(Number), expect.any(Map), null
+    )
+    frame.dispose()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it("still rejects a failed full-screen video", async () => {
+  const slide = data()
+  slide.fullscreenImage = { url: "/broken.mp4", mediaType: "video", label: "Broken" }
+  const ready = prepareFrame(slide, new AbortController().signal)
+  videos[0].dispatchEvent(new Event("error"))
+  await expect(ready).rejects.toThrow("video could not load")
+})

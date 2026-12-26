@@ -1,3 +1,4 @@
+import { scriptureReference, verseLabel } from "@/lib/passage"
 import { useBroadcastStore } from "@/stores/broadcast-store"
 import { useBibleStore } from "@/stores/bible-store"
 import { invoke } from "@tauri-apps/api/core"
@@ -15,11 +16,12 @@ export function toVerseRenderData(
 ): VerseRenderData {
   const reference = overrides?.referenceOverride
     ? overrides.referenceOverride
-    : `${verse.book_name} ${verse.chapter}:${verse.verse} (${translation})`
+    : `${scriptureReference(verse)} (${translation})`
   const text = overrides?.bodyText ?? verse.text
   return {
     reference,
-    segments: [{ text, verseNumber: verse.verse }],
+    ...(verse.passage && { requestedVerse: verse.verse, passage: verse.passage }),
+    segments: [{ text, verseNumber: verseLabel(verse) }],
   }
 }
 
@@ -105,14 +107,14 @@ export async function retranslateBroadcastVerses(
       translationId,
       bookNumber: book.book_number,
       chapter: parsed.chapter,
-      verse: parsed.verse,
+      verse: current.requestedVerse ?? parsed.verse,
     })
     if (!v) {
       console.warn("[retranslate] get_verse returned null:", {
         translationId,
         bookNumber: book.book_number,
         chapter: parsed.chapter,
-        verse: parsed.verse,
+        verse: current.requestedVerse ?? parsed.verse,
       })
       return null
     }
@@ -134,7 +136,7 @@ export async function retranslateBroadcastVerses(
     const index = Math.max(0, Math.min(part, chunks.length - 1))
     return toVerseRenderData(v, abbreviation, {
       bodyText: chunks[index],
-      referenceOverride: `${v.book_name} ${v.chapter}:${v.verse} (${index + 1}/${chunks.length}) (${abbreviation})`,
+      referenceOverride: `${scriptureReference(v)} (${index + 1}/${chunks.length}) (${abbreviation})`,
     })
   }
 

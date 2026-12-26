@@ -22,6 +22,7 @@ interface VerseLocation {
 }
 
 interface FindAdjacentBibleVerseInput extends VerseLocation {
+  passage?: Verse["passage"]
   direction: -1 | 1
   maxChapter: number
   fetchVerse: (location: VerseLocation) => Promise<Verse | null>
@@ -32,12 +33,20 @@ export async function findAdjacentBibleVerse({
   bookNumber,
   chapter,
   verse,
+  passage,
   direction,
   maxChapter,
   fetchVerse,
   fetchChapter,
 }: FindAdjacentBibleVerseInput): Promise<Verse | null> {
-  const adjacentVerse = verse + direction
+  if (direction === 1 ? passage?.end_part : passage?.start_part) {
+    const rows = await fetchChapter({ bookNumber, chapter })
+    return rows.find(row => direction === 1
+      ? row.passage?.verse_start === passage?.verse_end
+      : row.passage?.verse_end === passage?.verse_start) ?? null
+  }
+  const edge = direction === 1 ? passage?.verse_end : passage?.verse_start
+  const adjacentVerse = (edge ?? verse) + direction
   if (adjacentVerse >= 1) {
     const sameChapter = await fetchVerse({
       bookNumber,

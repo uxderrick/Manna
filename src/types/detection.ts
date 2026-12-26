@@ -1,5 +1,6 @@
 export interface DetectionResult {
   timing?: import("@/lib/detection-timing").DetectionTiming
+  passage?: import("./bible").Passage
   verse_ref: string
   /** Translation verified for this display text; absent on older native payloads. */
   translation_id?: number
@@ -21,6 +22,7 @@ export interface DetectionStatus {
 }
 
 export interface SemanticSearchResult {
+  passage?: import("./bible").Passage
   verse_ref: string
   verse_text: string
   book_name: string

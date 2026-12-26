@@ -70,6 +70,15 @@ describe("queue verse actions", () => {
     )
   })
 
+  it("queues a combined passage once for two requests within it", () => {
+    const passage = { verse_start: 15, verse_end: 17 }
+    const first = addOrFindQueuedVerse({ ...verse, passage })
+    const next = addOrFindQueuedVerse({ ...verse, verse: 17, passage })
+    expect(next.index).toBe(first.index)
+    expect(next.item).toMatchObject({ verse: { verse: 17 } })
+    expect(useQueueStore.getState().items).toHaveLength(1)
+  })
+
   it("reuses a queued scripture when the requested translation differs", () => {
     const existing = addOrFindQueuedVerse(verse)
     const nivVerse: Verse = {

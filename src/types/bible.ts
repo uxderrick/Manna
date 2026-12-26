@@ -16,7 +16,16 @@ export interface Book {
   testament: "OT" | "NT"
 }
 
+export interface Passage {
+  verse_start: number
+  verse_end: number
+  start_part?: string | null
+  end_part?: string | null
+  alternate_ending?: boolean
+}
+
 export interface Verse {
+  passage?: Passage
   id: number
   translation_id: number
   book_number: number

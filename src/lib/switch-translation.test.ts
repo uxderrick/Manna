@@ -339,3 +339,31 @@ it("does not apply an old translation request to a newly activated session", asy
   expect(useBibleStore.getState().selectedVerse).toBe(newSelection)
   expect(useBroadcastStore.getState().previewVerse).toBeNull()
 })
+
+it("keeps the spoken reference across a grouped translation and back", async () => {
+  const translations = useBibleStore.getState().translations
+  useBibleStore.setState({
+    translations: [...translations, { ...translations[1], id: 4, abbreviation: "CEV" }],
+  })
+  const passage = { verse_start: 15, verse_end: 17 }
+  mockedInvoke.mockImplementation(async (command, args) => {
+    if (command !== "get_verse") return
+    const request = args as { translationId: number; verse: number }
+    if (request.verse !== 16) return null
+    return request.translationId === 4
+      ? { ...kjv, translation_id: 4, passage, text: "Grouped text" }
+      : kjv
+  })
+  await switchTranslation(4)
+  expect(useBibleStore.getState().selectedVerse?.passage).toEqual(passage)
+  expect(useDetectionStore.getState().detections[0].passage).toEqual(passage)
+  expect(useQueueStore.getState().items[0]).toMatchObject({ reference: "John 3:15–17" })
+  expect(useBroadcastStore.getState().liveVerse?.reference).toBe("John 3:15–17 (CEV)")
+  await switchTranslation(1)
+  expect(toastError).not.toHaveBeenCalled()
+  expect(useBibleStore.getState().selectedVerse).toEqual(kjv)
+  expect(useDetectionStore.getState().detections[0].passage).toBeUndefined()
+  expect(useQueueStore.getState().items[0]).toMatchObject({ reference: "John 3:16" })
+  expect(useBroadcastStore.getState().previewVerse?.reference).toBe("John 3:16 (KJV)")
+  expect(useBroadcastStore.getState().liveVerse?.reference).toBe("John 3:16 (KJV)")
+})

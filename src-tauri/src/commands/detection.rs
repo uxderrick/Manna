@@ -214,6 +214,8 @@ pub struct DetectionStatusResult {
 
 #[derive(Serialize)]
 pub struct SemanticSearchResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passage: Option<rhema_bible::Passage>,
     pub verse_ref: String,
     pub verse_text: String,
     pub book_name: String,
@@ -260,6 +262,7 @@ pub async fn semantic_search(
                         .flatten()
                         .unwrap_or(v);
                     return Some(SemanticSearchResult {
+                        passage: v.passage,
                         verse_ref: format!("{} {}:{}", v.book_name, v.chapter, v.verse),
                         verse_text: v.text,
                         book_name: v.book_name,

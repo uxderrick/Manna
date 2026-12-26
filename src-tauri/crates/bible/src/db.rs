@@ -6,6 +6,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::error::BibleError;
 
 pub struct BibleDb {
+    pub(crate) cev: Option<crate::local::LocalBible>,
     pub(crate) conn: Mutex<Connection>,
 }
 
@@ -21,6 +22,7 @@ impl BibleDb {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            cev: None,
         })
     }
 }

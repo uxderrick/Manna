@@ -10,6 +10,8 @@ export default defineConfig({
   server: {
     port: 3000,
     strictPort: true,
+    // macOS installer staging includes a symlink to /Applications.
+    watch: { ignored: ["**/artifacts/**", "**/src-tauri/target/**"] },
     fs: {
       allow: [__dirname, realpathSync(path.resolve(__dirname, "node_modules"))],
     },

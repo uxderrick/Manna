@@ -1,8 +1,10 @@
+import { scriptureReference } from "@/lib/passage"
 import Fuse from "fuse.js"
 import { invoke } from "@tauri-apps/api/core"
 import type { SemanticSearchResult } from "@/types/detection"
 
 type VerseSearchRow = {
+  passage?: SemanticSearchResult["passage"]
   book_number: number
   book_name: string
   chapter: number
@@ -26,7 +28,8 @@ function normalizeQuery(query: string) {
 
 function rowToDoc(row: VerseSearchRow): ContextSearchDoc {
   return {
-    verse_ref: `${row.book_name} ${row.chapter}:${row.verse}`,
+    verse_ref: scriptureReference(row),
+    passage: row.passage,
     verse_text: row.text,
     book_name: row.book_name,
     book_number: row.book_number,
