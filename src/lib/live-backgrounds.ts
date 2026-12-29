@@ -7,7 +7,7 @@ export interface BackgroundChoice {
 }
 export type BackgroundChoices = Record<BackgroundContext, BackgroundChoice>
 
-export const BACKGROUND_MEDIA = [
+const media = [
   ...["Aurora", "Bokeh", "Nebula", "Rays", "Starfield"].flatMap((design) =>
     ["Cool", "Warm"].map((color) => {
       const id = `${design}-${color}`.toLowerCase()
@@ -45,6 +45,10 @@ export const BACKGROUND_MEDIA = [
     thumbnail: `/backgrounds/${id}.${extension}`,
   })),
 ]
+
+export const BACKGROUND_MEDIA = __LIMITED_MAC__
+  ? media.filter(item => item.kind === "image")
+  : media
 
 export function backgroundContext(
   verse: VerseRenderData | null

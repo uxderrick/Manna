@@ -59,16 +59,18 @@ export const TUTORIAL_STEPS: Step[] = [
     ...STEP_DEFAULTS,
     target: '[data-slot="live-output-panel"]',
     title: "Live Display",
-    content:
-      "The live output. Presented verses appear here and on connected displays or NDI outputs.",
+    content: __LIMITED_MAC__
+      ? "Presented verses appear here and on your connected display."
+      : "The live output. Presented verses appear here and on connected displays or NDI outputs.",
     placement: "bottom",
   },
   {
     ...STEP_DEFAULTS,
     target: '[data-tour="broadcast"]',
     title: "Broadcast",
-    content:
-      "Configure NDI output, display windows, and resolution for your production setup.",
+    content: __LIMITED_MAC__
+      ? "Choose your display and resolution."
+      : "Configure NDI output, display windows, and resolution for your production setup.",
     placement: "bottom",
   },
   {

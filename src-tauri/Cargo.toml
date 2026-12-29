@@ -96,6 +96,7 @@ onnx = ["rhema-detection/onnx", "rhema-songmatch/onnx"]
 songmatch-dynamic = ["rhema-songmatch/onnx-dynamic"]
 # Internal installers can verify the real packaged app without microphone/API use.
 package-check = ["onnx"]
+limited-mac = ["whisper"]
 
 [lints]
 workspace = true

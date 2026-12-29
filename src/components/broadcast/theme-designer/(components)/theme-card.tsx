@@ -11,7 +11,7 @@ import {
 import type { BroadcastTheme } from "@/types"
 import { cn } from "@/lib/utils"
 const SAMPLE = {
-  reference: "John 3:16 (KJV)",
+  reference: __LIMITED_MAC__ ? "John 3:16 (WEB)" : "John 3:16 (KJV)",
   segments: [{ text: "For God so loved the world." }],
 }
 export function ThemeCard({

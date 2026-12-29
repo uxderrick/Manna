@@ -30,12 +30,21 @@ pub async fn verify(app: &tauri::App) -> Result<Value, String> {
         }
     }
     let status = commands::detection::detection_status(app.state()).await?;
-    if !status.has_semantic || status.has_cloud {
+    let limited = cfg!(feature = "limited-mac");
+    if limited {
+        if status.has_semantic || status.has_cloud || speech.is_none() || !crate::hymnals::HYMNALS.is_empty() {
+            return Err("Unexpected limited package configuration".into());
+        }
+    } else if !status.has_semantic || status.has_cloud {
         return Err("Local semantic detection must be ready without a cloud provider".into());
     }
     let translations = commands::bible::list_translations(app.state())?;
     let mut results = Vec::new();
-    for abbreviation in ["KJV", "NIV", "NLT"] {
+    if limited && translations.len() != 1 {
+        return Err("Limited package requires WEB only".into());
+    }
+    let required: &[&str] = if limited { &["WEB"] } else { &["KJV", "NIV", "NLT"] };
+    for &abbreviation in required {
         let translation = translations
             .iter()
             .find(|item| item.abbreviation == abbreviation)
@@ -65,6 +74,10 @@ pub async fn verify(app: &tauri::App) -> Result<Value, String> {
                 && hit.verse_text == expected.text
         }) {
             return Err(format!("Quotation/translation failed: {abbreviation}"));
+        }
+        if limited {
+            results.push(json!({"translation":abbreviation,"direct":direct,"quotation":quote}));
+            continue;
         }
         let mut paraphrases = Vec::new();
         for (text, book, chapter, verse) in [

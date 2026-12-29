@@ -38,7 +38,7 @@ pub(super) async fn copy_video(src: &Path, directory: &Path) -> Result<String, S
 pub async fn import_blank_video(src_path: String) -> Result<String, String> {
     let directory = dirs::data_dir()
         .ok_or("App data directory unavailable")?
-        .join("com.manna.app")
+        .join(crate::MEDIA_DIRECTORY)
         .join("blank-videos");
     copy_video(Path::new(&src_path), &directory).await
 }

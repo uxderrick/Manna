@@ -7,7 +7,7 @@ mod semantic_resources;
 mod state;
 mod resource_store;
 mod startup_resources;
-#[cfg(feature = "package-check")]
+#[cfg(any(feature = "package-check", feature = "limited-mac"))]
 mod package_check;
 
 use rhema_notes::SessionDb;
@@ -15,9 +15,15 @@ use std::sync::Mutex;
 
 use hymnals::{HymnalDef, HYMNALS};
 
-/// Compile-time flavor marker ("minimal", "standard", or "full"). Set by `build.rs` from
+/// Compile-time flavor marker ("minimal", "standard", "limited", or "full"). Set by `build.rs` from
 /// the `MANNA_FLAVOR` env var at build time; defaults to "minimal".
 pub const FLAVOR: &str = env!("MANNA_FLAVOR");
+
+const MEDIA_DIRECTORY: &str = if cfg!(feature = "limited-mac") {
+    "com.manna.limited"
+} else {
+    "com.manna.app"
+};
 
 #[tauri::command]
 fn get_flavor() -> &'static str {
@@ -235,7 +241,7 @@ async fn warm_connection_pool() {
 #[expect(clippy::too_many_lines, reason = "app setup is inherently complex")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let checking_package = cfg!(feature = "package-check")
+    let checking_package = cfg!(any(feature = "package-check", feature = "limited-mac"))
         && std::env::args().any(|argument| argument == "--verify-package");
     // Load .env files — src-tauri/.env, project root ../.env, and ../.env.local
     if !checking_package {
@@ -695,7 +701,7 @@ pub fn run() {
                 log::info!("Built without 'onnx' feature — semantic detection disabled.");
             }
 
-            #[cfg(feature = "package-check")]
+            #[cfg(any(feature = "package-check", feature = "limited-mac"))]
             if checking_package {
                 // Exit before frontend startup, settings hydration or provider warm-up.
                 let result = tauri::async_runtime::block_on(package_check::verify(app));

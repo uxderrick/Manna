@@ -1,0 +1,19 @@
+{
+  "productName": "Manna Limited",
+  "identifier": "com.manna.limited",
+  "bundle": {
+    "icon": ["../build-resources/limited/icon.png", "../build-resources/limited/icon.icns"],
+    "resources": {
+      "../sdk/ndi/macos/libndi.dylib": null,
+      "../build-resources/limited/payload/data/rhema.db": "data/rhema.db",
+      "../build-resources/limited/payload/models/whisper/": "models/whisper/",
+      "../build-resources/limited/payload/Notices/": "Notices/",
+      "../build-resources/limited/payload/standard-package.json": "standard-package.json"
+    },
+    "macOS": {
+      "hardenedRuntime": true,
+      "entitlements": "Entitlements.plist"
+    }
+  },
+  "plugins": { "updater": { "endpoints": [] } }
+}

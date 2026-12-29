@@ -38,7 +38,7 @@ export function WelcomeDialog() {
 
   const advanceToHymnals = async () => {
     // Optional: start broadcast window if picked, but don't block wizard.
-    setStep("hymnals")
+    setStep(__LIMITED_MAC__ ? "api-key" : "hymnals")
   }
 
   const handleStartBroadcast = async () => {

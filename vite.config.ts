@@ -7,6 +7,10 @@ import { defineConfig } from "vite"
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  publicDir: process.env.MANNA_FLAVOR === "limited" ? "build-resources/limited/public" : "public",
+  define: {
+    __LIMITED_MAC__: process.env.MANNA_FLAVOR === "limited",
+  },
   server: {
     port: 3000,
     strictPort: true,

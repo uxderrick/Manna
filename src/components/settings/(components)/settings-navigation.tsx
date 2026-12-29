@@ -33,7 +33,7 @@ export type NavGroup =
   | "Maintenance"
   | "Help"
 
-export const navItems: {
+const allNavItems: {
   name: string
   id: NavSection
   group: NavGroup
@@ -112,6 +112,10 @@ export const navItems: {
     icon: <HelpCircleIcon strokeWidth={2} />,
   },
 ]
+
+export const navItems = allNavItems.filter(
+  ({ id }) => !__LIMITED_MAC__ || id !== "hymnals"
+)
 
 export const navGroups: NavGroup[] = [
   "Setup",

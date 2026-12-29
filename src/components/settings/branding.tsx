@@ -43,6 +43,7 @@ export function BrandingSection() {
         className="sticky top-0 flex h-fit flex-col gap-1 self-start px-3 py-6"
       >
         {sections
+          .filter(({ id }) => !__LIMITED_MAC__ || id !== "worship")
           .filter(
             ({ id }) =>
               id !== "publishing" || connections.publishing || connections.sms

@@ -44,6 +44,6 @@ export function resolveBlankBackground(brand: {
         ? null
         : brand.blankVideoPath
           ? convertFileSrc(brand.blankVideoPath)
-          : "/backgrounds/light-refractions.mp4",
+          : __LIMITED_MAC__ ? null : "/backgrounds/light-refractions.mp4",
   }
 }

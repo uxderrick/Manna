@@ -304,6 +304,9 @@ pub fn start_ndi(
     runtime: State<'_, Mutex<NdiRuntime>>,
     request: NdiStartRequest,
 ) -> Result<NdiSessionInfo, String> {
+    if cfg!(feature = "limited-mac") {
+        return Err("Network video output is unavailable in this edition.".into());
+    }
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
     let mut runtime = runtime.lock().map_err(|e| e.to_string())?;
     runtime

@@ -11,6 +11,10 @@ pub struct HymnalDef {
     pub seed_version: i64,
 }
 
+#[cfg(feature = "limited-mac")]
+pub const HYMNALS: &[HymnalDef] = &[];
+
+#[cfg(not(feature = "limited-mac"))]
 pub const HYMNALS: &[HymnalDef] = &[
     HymnalDef {
         id: "ghs",

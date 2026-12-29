@@ -98,7 +98,7 @@ export function BroadcastSettings({
   const altActiveThemeId = useBroadcastStore((s) => s.altActiveThemeId)
   const [altEnabled, setAltEnabled] = useState(false)
   const [altThemeId, setAltThemeId] = useState(altActiveThemeId)
-  const [altOutputType, setAltOutputType] = useState<OutputType>("ndi")
+  const [altOutputType, setAltOutputType] = useState<OutputType>(__LIMITED_MAC__ ? "display" : "ndi")
   const [altSelectedMonitor, setAltSelectedMonitor] = useState("0")
   const [altIsPreviewOpen, setAltIsPreviewOpen] = useState(false)
   const [altNdiSourceName, setAltNdiSourceName] = useState(
@@ -444,7 +444,7 @@ export function BroadcastSettings({
             </div>
 
             {/* Output type toggle */}
-            <div className="space-y-1.5">
+            <div hidden={__LIMITED_MAC__} className="space-y-1.5">
               <label className="text-xs text-muted-foreground">
                 Output Type
               </label>
@@ -694,7 +694,7 @@ export function BroadcastSettings({
               </Select>
             </div>
 
-            <div className="space-y-1.5">
+            <div hidden={__LIMITED_MAC__} className="space-y-1.5">
               <label className="text-xs text-muted-foreground">Output Type</label>
               <div className="grid grid-cols-2 gap-1.5">
                 <button

@@ -295,7 +295,7 @@ pub async fn search_brave_images(
 fn library_dir() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("com.manna.app")
+        .join(crate::MEDIA_DIRECTORY)
         .join("library")
         .join("images")
 }

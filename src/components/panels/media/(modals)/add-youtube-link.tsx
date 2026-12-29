@@ -42,7 +42,7 @@ export function AddYouTubeLink({
           <DialogTitle>Add YouTube link</DialogTitle>
           <DialogDescription>
             Streams with audio on the main projector output. Internet is
-            required. NDI is not supported.
+            required.{!__LIMITED_MAC__ && " NDI is not supported."}
           </DialogDescription>
         </DialogHeader>
         <form

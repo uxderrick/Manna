@@ -52,7 +52,7 @@ fn ensure_not_recording(state: &Mutex<AppState>) -> Result<MutexGuard<'_, AppSta
 pub fn default_recordings_root() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("com.manna.app")
+        .join(crate::MEDIA_DIRECTORY)
         .join("sessions")
 }
 
